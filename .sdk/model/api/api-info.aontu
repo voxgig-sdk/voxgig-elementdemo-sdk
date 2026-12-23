@@ -4,19 +4,32 @@
 main: {
   kit: {
     info: {
+      credential: {
+        none: 1
+        optional: 0
+        required: 16
+        unspecified: 0
+      }
       description: "The Periodic Table API. Elements, isotopes, groups and series."
-      security: {
-        exchange: {
-          method: "POST"
-          path: "auth/token"
-          request: "refresh_token"
-          response: "access_token"
+      requirement: [
+        [
+          "bearerAuth"
+        ]
+      ]
+      scheme: {
+        bearerAuth: {
+          exchange: {
+            method: "POST"
+            path: "auth/token"
+            request: "refresh_token"
+            response: "access_token"
+          }
+          http: "bearer"
+          in: "header"
+          name: "Authorization"
+          prefix: "Bearer"
+          type: "http"
         }
-        in: "header"
-        name: "Authorization"
-        prefix: "Bearer"
-        scheme: "bearerAuth"
-        type: "http"
       }
       servers: [
         {
