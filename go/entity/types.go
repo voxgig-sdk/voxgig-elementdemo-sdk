@@ -14,6 +14,33 @@ import (
 
 // Element is the typed data model for the element entity.
 type Element struct {
+	Block string `json:"block"`
+	Discovered *int `json:"discovered,omitempty"`
+	Group *int `json:"group,omitempty"`
+	Id string `json:"id"`
+	Mass float64 `json:"mass"`
+	Name string `json:"name"`
+	Number int `json:"number"`
+	Period int `json:"period"`
+	Phase *string `json:"phase,omitempty"`
+	SeriesId string `json:"series_id"`
+	Symbol string `json:"symbol"`
+}
+
+// ElementMatch is what ElementEntity.MatchTyped holds: a field of the record or a path
+// parameter of a route. A name given more than one type is any.
+type ElementMatch struct {
+	Block *string `json:"block,omitempty"`
+	Discovered *int `json:"discovered,omitempty"`
+	Group *int `json:"group,omitempty"`
+	Id *string `json:"id,omitempty"`
+	Mass *float64 `json:"mass,omitempty"`
+	Name *string `json:"name,omitempty"`
+	Number *int `json:"number,omitempty"`
+	Period *int `json:"period,omitempty"`
+	Phase *string `json:"phase,omitempty"`
+	SeriesId *string `json:"series_id,omitempty"`
+	Symbol *string `json:"symbol,omitempty"`
 }
 
 // ElementLoadMatch is the typed request payload for ElementEntity.LoadTyped.
@@ -73,6 +100,19 @@ type ElementRemoveMatch struct {
 
 // Group is the typed data model for the group entity.
 type Group struct {
+	Cas string `json:"cas"`
+	Id string `json:"id"`
+	Name *string `json:"name,omitempty"`
+	Number int `json:"number"`
+}
+
+// GroupMatch is what GroupEntity.MatchTyped holds: a field of the record or a path
+// parameter of a route. A name given more than one type is any.
+type GroupMatch struct {
+	Cas *string `json:"cas,omitempty"`
+	Id *string `json:"id,omitempty"`
+	Name *string `json:"name,omitempty"`
+	Number *int `json:"number,omitempty"`
 }
 
 // GroupLoadMatch is the typed request payload for GroupEntity.LoadTyped.
@@ -90,6 +130,31 @@ type GroupListMatch struct {
 
 // Isotope is the typed data model for the isotope entity.
 type Isotope struct {
+	Abundance *float64 `json:"abundance,omitempty"`
+	ElementId string `json:"element_id"`
+	Halflife *string `json:"halflife,omitempty"`
+	Id string `json:"id"`
+	Mass float64 `json:"mass"`
+	MassNumber int `json:"mass_number"`
+	Mode *string `json:"mode,omitempty"`
+	Name string `json:"name"`
+	Product *string `json:"product,omitempty"`
+	Stable bool `json:"stable"`
+}
+
+// IsotopeMatch is what IsotopeEntity.MatchTyped holds: a field of the record or a path
+// parameter of a route. A name given more than one type is any.
+type IsotopeMatch struct {
+	Abundance *float64 `json:"abundance,omitempty"`
+	ElementId *string `json:"element_id,omitempty"`
+	Halflife *string `json:"halflife,omitempty"`
+	Id *string `json:"id,omitempty"`
+	Mass *float64 `json:"mass,omitempty"`
+	MassNumber *int `json:"mass_number,omitempty"`
+	Mode *string `json:"mode,omitempty"`
+	Name *string `json:"name,omitempty"`
+	Product *string `json:"product,omitempty"`
+	Stable *bool `json:"stable,omitempty"`
 }
 
 // IsotopeLoadMatch is the typed request payload for IsotopeEntity.LoadTyped.
@@ -139,6 +204,19 @@ type IsotopeRemoveMatch struct {
 
 // Series is the typed data model for the series entity.
 type Series struct {
+	Color string `json:"color"`
+	Description string `json:"description"`
+	Id string `json:"id"`
+	Name string `json:"name"`
+}
+
+// SeriesMatch is what SeriesEntity.MatchTyped holds: a field of the record or a path
+// parameter of a route. A name given more than one type is any.
+type SeriesMatch struct {
+	Color *string `json:"color,omitempty"`
+	Description *string `json:"description,omitempty"`
+	Id *string `json:"id,omitempty"`
+	Name *string `json:"name,omitempty"`
 }
 
 // SeriesLoadMatch is the typed request payload for SeriesEntity.LoadTyped.

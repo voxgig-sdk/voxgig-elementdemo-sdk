@@ -24,6 +24,28 @@ npm install ./voxgig-elementdemo-sdk/ts
 ```
 
 
+### On Windows
+
+The Makefile's `publish` recipe runs Unix shell commands: on Windows, run
+it from Git Bash or WSL. Its other recipes call the toolchain
+directly and run from any shell, and each one names the command it runs.
+
+## Set up with a coding agent
+
+To add this SDK to a project with a coding agent, paste this prompt into
+the agent in that project:
+
+```text
+Add the Periodic Table API SDK for TypeScript to this project.
+Install it from the release tag at https://github.com/voxgig-sdk/voxgig-elementdemo-sdk/tags. Its test client is `ElementdemoSDK.test()`.
+Write one test that builds the test client, which answers from an
+in-memory mock with no network or credentials, calls one entity
+operation and checks the result. Entity operations return the entity,
+not plain data. Run the test until it passes.
+Then show me how to build the live client with my API key.
+```
+
+
 ## Tutorial: your first API call
 
 This tutorial walks through creating a client, listing entities, and loading a specific record.
@@ -34,10 +56,14 @@ This tutorial walks through creating a client, listing entities, and loading a s
 import { ElementdemoSDK } from '@voxgig-sdk/elementdemo-sdk'
 
 const client = new ElementdemoSDK({
-  apikey: process.env.ELEMENTDEMO_APIKEY,
-  // Required: this API's server URL is templated on these.
+  access: {
+    token: process.env.ELEMENTDEMO_APIKEY,
+  },
   server: {
-    account_id: '<account_id>',
+    // Required: this API's server URL is templated on these.
+    variable: {
+      account_id: '<account_id>',
+    },
   },
 })
 ```
@@ -49,9 +75,9 @@ resolves to entities, not raw records. Iterate them directly, and call
 `.data()` on one for the record it holds:
 
 ```ts
-const elements = await client.Element().list()
+const elementList = await client.Element().list()
 
-for (const element of elements) {
+for (const element of elementList) {
   console.log(element.data())
 }
 ```
@@ -108,12 +134,28 @@ Entity operations reject on failure, so wrap them in `try` / `catch`:
 
 ```ts
 try {
-  const seriess = await client.Series().list()
-  console.log(seriess.map((item) => item.data()))
+  const seriesList = await client.Series().list()
+  console.log(seriesList.map((item) => item.data()))
 } catch (err) {
   console.error('list failed:', err)
 }
 ```
+
+An operation answered `401` or `403` fails with the code
+`request_status` and that status. Where the client put no credential on
+the request and its `access.token` option is not set, the message ends by saying
+so:
+`request: 401: Unauthorized: the access.token option is not set`.
+With auth switched off, it ends `auth is switched off for this client`
+instead. The ending states a fact about the client's options, not about
+what reached the server, so a credential added another way, such as
+another header, a cookie, a hook or the caller's own transport, does not
+change it. A request gets neither ending where the client put a credential
+on it, from its options or from a header the call passed, or where it
+carries a header the caller set in the `headers` option under the
+scheme's own header name.
+Nor does a client whose `secrets` feature is active, since the feature
+places its credential after the step that decides the ending.
 
 The low-level `direct()` method does **not** throw — it returns the
 result envelope. Branch on `ok`; on failure `status` holds the HTTP status
@@ -173,15 +215,15 @@ Create a mock client for unit testing — no server required:
 ```ts
 const client = ElementdemoSDK.test()
 
-const seriess = await client.Series().list()
-// seriess is an array of Series entities, one per mock record
-console.log(seriess.map((series) => series.data()))
+const seriesList = await client.Series().list()
+// seriesList is an array of Series entities, one per mock record
+console.log(seriesList.map((series) => series.data()))
 ```
 
 You can also use the instance method:
 
 ```ts
-const client = new ElementdemoSDK({ apikey: '...', server: { account_id: '...' } })
+const client = new ElementdemoSDK({ access: { token: '...' }, server: { variable: { account_id: '...' } } })
 const testClient = client.tester()
 ```
 
@@ -202,25 +244,34 @@ console.log(data.id)
 
 ### Add custom middleware
 
-Pass features via the `extend` option:
+Pass features via the `extend` option. A feature is an object with a
+`name`, an `init` method, and a method named after each pipeline stage it
+hooks. It is installed, and its hooks fire, only while it is active:
+`feature.<name>.active` decides, and where the options do not set it, the
+object's own `active` flag does:
 
 ```ts
 const logger = {
-  hooks: {
-    PreRequest: (ctx: any) => {
-      console.log('Requesting:', ctx.spec.method, ctx.spec.path)
-    },
-    PreResponse: (ctx: any) => {
-      console.log('Status:', ctx.out.request?.status)
-    },
+  name: 'logger',
+  init() {},
+  PreRequest(ctx: any) {
+    console.log('Requesting:', ctx.spec.method, ctx.spec.path)
+  },
+  PreResponse(ctx: any) {
+    console.log('Status:', ctx.out.request?.status)
   },
 }
 
 const client = new ElementdemoSDK({
-  apikey: '...',
-  server: {
-    account_id: '...',
+  access: {
+    token: '...',
   },
+  server: {
+    variable: {
+      account_id: '...',
+    },
+  },
+  feature: { logger: { active: true } },
   extend: [logger],
 })
 ```
@@ -259,11 +310,17 @@ API operations the generated scenarios cover.
 
 ```ts
 new ElementdemoSDK(options: {
-  apikey?: string
-  server: { account_id: string }
+  access?: {
+    token?: string
+  }
+  server: {
+    variable: { account_id: string }
+  }
   base?: string
-  prefix?: string
-  suffix?: string
+  path?: {
+    prefix?: string
+    suffix?: string
+  }
   feature?: Record<string, { active: boolean }>
   extend?: Feature[]
 })
@@ -271,15 +328,38 @@ new ElementdemoSDK(options: {
 
 | Option | Type | Description |
 | --- | --- | --- |
-| `server` | `object` | **Required.** Values for the server-URL variables: `account_id`. The API base URL is a template over them. |
-| `apikey` | `string` | API key for authentication. |
-| `base` | `string` | Base URL of the API server. |
-| `prefix` | `string` | URL path prefix prepended to all requests. |
-| `suffix` | `string` | URL path suffix appended to all requests. |
-| `headers` | `object` | Headers sent with every request. |
-| `feature` | `object` | Feature activation flags. |
-| `extend` | `Feature[]` | Additional feature instances to load. |
-| `system` | `object` | System overrides, such as a custom fetch function. |
+| `access.token` | string | The bearer token the client authenticates with. |
+| `client.id` | string | The client id an OAuth2 token exchange sends. |
+| `client.scope` | string | The scope an OAuth2 token exchange asks for. |
+| `client.secret` | string | The client secret an OAuth2 token exchange sends. |
+| `refresh` | string | The refresh token an OAuth2 token exchange sends. |
+| `auth` | map | How the client sends its credential, set key by key in the rows that follow it. |
+| `auth.active` | boolean | Whether the client sends its credential. False sends none, even where one is set. |
+| `auth.name` | string | The header, query parameter or cookie that carries the credential. Empty is the name the API declares. |
+| `auth.prefix` | string | The scheme word sent before the credential, such as `Bearer`. Empty sends the credential alone. |
+| `base` | string | The base URL every request path is joined to. |
+| `path.prefix` | string | A path added before every request path. |
+| `path.suffix` | string | A path added after every request path. |
+| `server.name` | string \| nil | The name of a declared server. A non-empty base URL option wins. |
+| `server.variable` | map | **Required.** Values for the variables in the base URL, keyed by variable name. The base URL's variables: `account_id`. |
+| `headers` | map | Headers sent with every request, keyed by header name. |
+| `params` | map | Default values for path and query parameters, keyed by parameter name. A value given on the call or the entity wins, and an operation never receives a parameter it does not declare. |
+| `limit.buffer` | number \| nil | The most bytes a response body read into memory may hold. Unset, the client allows 16 MiB. |
+| `system.fetch` | any | A transport function the client sends every request through, in place of its own. |
+| `test.active` | boolean | Whether the client is in test mode, answered by the test feature's mock transport. |
+| `tls.ca` | string | A PEM certificate authority, trusted in place of the system's. |
+| `tls.fingerprint` | string | The SHA-256 fingerprint of the one server certificate to trust. |
+| `allow.method` | list | The HTTP methods the client may send. |
+| `allow.op` | list | The operations the client may call, each an operation key such as `load` or `<entity>.<op>`. |
+| `clean.active` | boolean | Whether the client masks credentials in everything it emits. |
+| `clean.hint` | integer | How many trailing characters of a masked value stay visible. |
+| `clean.keys` | list | Field names whose values are masked, matched by containment ignoring case, `-` and `_`. |
+| `clean.mask` | string | The text that replaces a masked value. |
+| `clean.min` | integer | The length of the shortest value the client registers for masking. |
+| `clean.values` | list | Further values to mask wherever they appear. |
+| `extend` | list \| nil | Feature instances to add to the client, beside those its options switch on. |
+| `feature` | map | Settings per feature, keyed by feature name. Each feature lists its own options. |
+| `utility` | map | Utilities to use in place of the client's own, keyed by utility name. |
 
 #### Methods
 
@@ -315,7 +395,7 @@ Each entity has only the operations its model declares; see its section below.
 | `update` | `update(reqdata?, ctrl?): Promise<Entity>` | Update an existing entity, and return it. |
 | `remove` | `remove(reqmatch?, ctrl?): Promise<Entity>` | Remove an entity, and return it marked as deleted. |
 | `data` | `data(data?: Partial<Entity>): Entity` | Get or set entity data. |
-| `match` | `match(match?: Partial<Entity>): Partial<Entity>` | Get or set entity match criteria. |
+| `match` | `match(match?: EntityMatch): EntityMatch` | Get or set entity match criteria. Its type, `<Name>Match`, takes any field of the record and any path parameter of the entity's routes. |
 | `make` | `make(): Entity` | Create a new instance with the same options. |
 | `client` | `client(): ElementdemoSDK` | Return the parent SDK client. |
 | `entopts` | `entopts(): object` | Return a copy of the entity options. |
@@ -344,9 +424,13 @@ The `direct()` method returns:
   status: number
   headers: object
   data: any
+  text?: string
 }
 ```
 
+`text` is the response body as it arrived, before parsing: empty when the
+response has no body, and absent when the body is bytes rather than text or
+the client is in test mode.
 On error, `ok` is `false` and an `err` property contains the error.
 
 ### FetchDef shape
@@ -473,7 +557,7 @@ const element = await client.Element().load({ id: 'element_id' })
 #### Example: List
 
 ```ts
-const elements = await client.Element().list()
+const elementList = await client.Element().list()
 ```
 
 #### Example: Create
@@ -521,7 +605,7 @@ const group = await client.Group().load({ id: 'group_id' })
 #### Example: List
 
 ```ts
-const groups = await client.Group().list()
+const groupList = await client.Group().list()
 ```
 
 
@@ -563,7 +647,7 @@ const isotope = await client.Isotope().load({ id: 'isotope_id', element_id: 'ele
 #### Example: List
 
 ```ts
-const isotopes = await client.Isotope().list({ element_id: "example" })
+const isotopeList = await client.Isotope().list({ element_id: "example" })
 ```
 
 #### Example: Create
@@ -609,7 +693,7 @@ const series = await client.Series().load({ id: 'series_id' })
 #### Example: List
 
 ```ts
-const seriess = await client.Series().list()
+const seriesList = await client.Series().list()
 ```
 
 ## Features
@@ -647,6 +731,12 @@ Debug capture.
 | `active` | `false` |
 | `max` | `100` |
 | `redact` | `['authorization', 'cookie', 'set-cookie', 'api-key', 'apikey', 'x-api-key', 'idempotency-key']` |
+| `trace` | `false` |
+
+| Option | Type |
+|---|---|
+| `now` | function |
+| `onEntry` | function |
 
 Set `feature.debug.active` to enable it, then override any of the options above.
 
@@ -672,6 +762,10 @@ Idempotency.
 | `methods` | `['POST', 'PUT', 'PATCH', 'DELETE']` |
 | `ops` | `['create', 'update', 'remove']` |
 
+| Option | Type |
+|---|---|
+| `keygen` | function |
+
 Set `feature.idempotency.active` to enable it, then override any of the options above.
 
 ### metrics
@@ -681,6 +775,11 @@ Metrics.
 | Option | Default |
 |---|---|
 | `active` | `false` |
+
+| Option | Type |
+|---|---|
+| `now` | function |
+| `sink` | function |
 
 Set `feature.metrics.active` to enable it, then override any of the options above.
 
@@ -695,8 +794,14 @@ Paging.
 | `cursorParam` | `'cursor'` |
 | `firstVar` | `'first'` |
 | `limitParam` | `'limit'` |
+| `next` | `'auto'` |
 | `pageParam` | `'page'` |
 | `startPage` | `1` |
+
+| Option | Type |
+|---|---|
+| `limit` | number |
+| `ops` | list |
 
 Set `feature.paging.active` to enable it, then override any of the options above.
 
@@ -707,8 +812,13 @@ Rate limiting.
 | Option | Default |
 |---|---|
 | `active` | `false` |
-| `burst` | `5` |
 | `rate` | `5` |
+
+| Option | Type |
+|---|---|
+| `burst` | number |
+| `now` | function |
+| `sleep` | function |
 
 Set `feature.ratelimit.active` to enable it, then override any of the options above.
 
@@ -729,6 +839,11 @@ Retry.
 | `retries` | `2` |
 | `statuses` | `[408, 425, 429, 500, 502, 503, 504]` |
 
+| Option | Type |
+|---|---|
+| `jitter` | boolean |
+| `sleep` | function |
+
 Set `feature.retry.active` to enable it, then override any of the options above.
 
 `retry` wraps the transport, so its position among the other
@@ -743,8 +858,8 @@ Secrets.
 |---|---|
 | `active` | `false` |
 | `cache` | `true` |
-| `exchange` | `{active: false, method: 'POST', path: 'auth/token', redirect: 'refuse', refresh: '', request: 'refresh_token', response: 'access_token', retries: 1, statuses: [401]}` |
-| `name` | `'apikey'` |
+| `exchange` | `{active: false, grant: 'refresh_token', method: 'POST', path: 'auth/token', redirect: 'refuse', request: 'refresh_token', response: 'access_token', retries: 1, statuses: [401], url: ''}` |
+| `name` | `''` |
 | `providers` | `[]` |
 
 Set `feature.secrets.active` to enable it, then override any of the options above.
@@ -761,6 +876,12 @@ Test transport.
 |---|---|
 | `active` | `false` |
 
+| Option | Type |
+|---|---|
+| `binary` | map |
+| `entity` | map |
+| `net` | any |
+
 Set `feature.test.active` to enable it, then override any of the options above.
 
 ### timeout
@@ -771,6 +892,12 @@ Timeout.
 |---|---|
 | `active` | `false` |
 | `ms` | `30000` |
+
+| Option | Type |
+|---|---|
+| `clearTimer` | function |
+| `now` | function |
+| `setTimer` | function |
 
 Set `feature.timeout.active` to enable it, then override any of the options above.
 
@@ -808,8 +935,11 @@ in this language.
 ### Features and hooks
 
 Features are the extension mechanism. A feature is an object with a
-`hooks` map. Each hook key is a pipeline stage name, and the value is
-a function that receives the context.
+`name`, an `init` method, and a method named after each pipeline stage
+it hooks; each method receives the context. A feature passed in `extend`
+is installed, and its hooks fire, only while it is active:
+`feature.<name>.active` decides, and where the options do not set it, the
+feature's own `active` flag does.
 
 The SDK ships with built-in features:
 

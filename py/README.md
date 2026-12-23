@@ -14,12 +14,36 @@ keeps the cognitive load low.
 
 
 ## Install
+The package needs Python 3.10 or later.
+
 This package is not yet published to PyPI. Install it from the GitHub
 release tag (`py/vX.Y.Z`, see [Tags](https://github.com/voxgig-sdk/voxgig-elementdemo-sdk/tags)) or
 from a source checkout:
 
 ```bash
 pip install -e .
+```
+
+
+### On Windows
+
+The Makefile's `clean` and `publish` recipes run Unix shell commands: on Windows, run
+them from Git Bash or WSL. Its other recipes call the toolchain
+directly and run from any shell, and each one names the command it runs.
+
+## Set up with a coding agent
+
+To add this SDK to a project with a coding agent, paste this prompt into
+the agent in that project:
+
+```text
+Add the Periodic Table API SDK for Python to this project.
+Install it from the release tag at https://github.com/voxgig-sdk/voxgig-elementdemo-sdk/tags. Its test client is `ElementdemoSDK.test()`.
+Write one test that builds the test client, which answers from an
+in-memory mock with no network or credentials, calls one entity
+operation and checks the result. Entity operations return the entity,
+not plain data. Run the test until it passes.
+Then show me how to build the live client with my API key.
 ```
 
 
@@ -34,9 +58,13 @@ import os
 from elementdemo_sdk import ElementdemoSDK
 
 client = ElementdemoSDK({
-    "apikey": os.environ.get("ELEMENTDEMO_APIKEY"),
+    "access": {
+        "token": os.environ.get("ELEMENTDEMO_APIKEY"),
+    },
     "server": {
-        "account_id": "<account_id>",
+        "variable": {
+            "account_id": "<account_id>",
+        },
     },
 })
 ```
@@ -48,8 +76,8 @@ error; an entity's `data_get()` reads its record (a `dict`).
 
 ```python
 try:
-    elements = client.Element().list()
-    for element in elements:
+    element_list = client.Element().list()
+    for element in element_list:
         print(element.data_get())
 except Exception as err:
     print(f"list failed: {err}")
@@ -88,11 +116,27 @@ Entity operations raise on failure, so wrap them in `try` / `except`:
 
 ```python
 try:
-    seriess = client.Series().list()
-    print([item.data_get() for item in seriess])
+    series_list = client.Series().list()
+    print([item.data_get() for item in series_list])
 except Exception as err:
     print(f"list failed: {err}")
 ```
+
+An operation answered `401` or `403` fails with the code
+`request_status` and that status. Where the client put no credential on
+the request and its `access.token` option is not set, the message ends by saying
+so:
+`request: 401: Unauthorized: the access.token option is not set`.
+With auth switched off, it ends `auth is switched off for this client`
+instead. The ending states a fact about the client's options, not about
+what reached the server, so a credential added another way, such as
+another header, a cookie, a hook or the caller's own transport, does not
+change it. A request gets neither ending where the client put a credential
+on it, from its options or from a header the call passed, or where it
+carries a header the caller set in the `headers` option under the
+scheme's own header name.
+Nor does a client whose `secrets` feature is active, since the feature
+places its credential after the step that decides the ending.
 
 `direct()` does **not** raise — it returns the result envelope. Branch
 on `ok`; on failure `status` holds the HTTP status (for error responses)
@@ -216,15 +260,38 @@ Creates a new SDK client.
 
 | Option | Type | Description |
 | --- | --- | --- |
-| `server` | `dict` | **Required.** Values for the server-URL variables: `account_id`. The API base URL is a template over them. |
-| `apikey` | `str` | API key for authentication. |
-| `base` | `str` | Base URL of the API server. |
-| `prefix` | `str` | URL path prefix prepended to all requests. |
-| `suffix` | `str` | URL path suffix appended to all requests. |
-| `headers` | `dict` | Headers sent with every request. |
-| `feature` | `dict` | Feature activation flags. |
-| `extend` | `list` | Additional feature instances to load. |
-| `system` | `dict` | System overrides, such as a custom fetch function. |
+| `access.token` | string | The bearer token the client authenticates with. |
+| `client.id` | string | The client id an OAuth2 token exchange sends. |
+| `client.scope` | string | The scope an OAuth2 token exchange asks for. |
+| `client.secret` | string | The client secret an OAuth2 token exchange sends. |
+| `refresh` | string | The refresh token an OAuth2 token exchange sends. |
+| `auth` | map | How the client sends its credential, set key by key in the rows that follow it. |
+| `auth.active` | boolean | Whether the client sends its credential. False sends none, even where one is set. |
+| `auth.name` | string | The header, query parameter or cookie that carries the credential. Empty is the name the API declares. |
+| `auth.prefix` | string | The scheme word sent before the credential, such as `Bearer`. Empty sends the credential alone. |
+| `base` | string | The base URL every request path is joined to. |
+| `path.prefix` | string | A path added before every request path. |
+| `path.suffix` | string | A path added after every request path. |
+| `server.name` | string \| nil | The name of a declared server. A non-empty base URL option wins. |
+| `server.variable` | map | **Required.** Values for the variables in the base URL, keyed by variable name. The base URL's variables: `account_id`. |
+| `headers` | map | Headers sent with every request, keyed by header name. |
+| `params` | map | Default values for path and query parameters, keyed by parameter name. A value given on the call or the entity wins, and an operation never receives a parameter it does not declare. |
+| `limit.buffer` | number \| nil | The most bytes a response body read into memory may hold. Unset, the client allows 16 MiB. |
+| `system.fetch` | any | A transport function the client sends every request through, in place of its own. |
+| `test.active` | boolean | Whether the client is in test mode, answered by the test feature's mock transport. |
+| `tls.ca` | string | A PEM certificate authority, trusted in place of the system's. |
+| `tls.fingerprint` | string | The SHA-256 fingerprint of the one server certificate to trust. |
+| `allow.method` | list | The HTTP methods the client may send. |
+| `allow.op` | list | The operations the client may call, each an operation key such as `load` or `<entity>.<op>`. |
+| `clean.active` | boolean | Whether the client masks credentials in everything it emits. |
+| `clean.hint` | integer | How many trailing characters of a masked value stay visible. |
+| `clean.keys` | list | Field names whose values are masked, matched by containment ignoring case, `-` and `_`. |
+| `clean.mask` | string | The text that replaces a masked value. |
+| `clean.min` | integer | The length of the shortest value the client registers for masking. |
+| `clean.values` | list | Further values to mask wherever they appear. |
+| `extend` | list \| nil | Feature instances to add to the client, beside those its options switch on. |
+| `feature` | map | Settings per feature, keyed by feature name. Each feature lists its own options. |
+| `utility` | map | Utilities to use in place of the client's own, keyed by utility name. |
 
 ### test
 
@@ -238,7 +305,7 @@ Creates a test-mode client with mock transport. Both arguments may be `None`.
 
 | Method | Signature | Description |
 | --- | --- | --- |
-| `options_map` | `() -> dict` | Deep copy of current SDK options. |
+| `options` | property, `dict` | Deep copy of current SDK options, made on each read. |
 | `get_utility` | `() -> Utility` | Copy of the SDK utility object. |
 | `prepare` | `(fetchargs) -> dict` | Build an HTTP request definition without sending. Raises on error. |
 | `direct` | `(fetchargs) -> dict` | Build and send an HTTP request. Returns a result dict (branch on `ok`). |
@@ -280,7 +347,10 @@ you branch on via `result["ok"]`:
 | `status` | `int` | HTTP status code. |
 | `headers` | `dict` | Response headers. |
 | `data` | `any` | Parsed JSON response body. |
+| `text` | `str` | Response body as received, before parsing. |
 
+`text` is empty when the response has no body, and absent when the body is
+bytes rather than text or the client is in test mode.
 On error, `ok` is `False` and `err` contains the error value.
 
 ### Entities
@@ -394,7 +464,7 @@ element = client.Element().load({"id": "element_id"})
 #### Example: List
 
 ```python
-elements = client.Element().list()
+element_list = client.Element().list()
 ```
 
 #### Example: Create
@@ -442,7 +512,7 @@ group = client.Group().load({"id": "group_id"})
 #### Example: List
 
 ```python
-groups = client.Group().list()
+group_list = client.Group().list()
 ```
 
 
@@ -484,7 +554,7 @@ isotope = client.Isotope().load({"id": "isotope_id", "element_id": "element_id"}
 #### Example: List
 
 ```python
-isotopes = client.Isotope().list({"element_id": "example"})
+isotope_list = client.Isotope().list({"element_id": "example"})
 ```
 
 #### Example: Create
@@ -530,7 +600,7 @@ series = client.Series().load({"id": "series_id"})
 #### Example: List
 
 ```python
-seriess = client.Series().list()
+series_list = client.Series().list()
 ```
 
 ## Features
@@ -568,6 +638,12 @@ Debug capture.
 | `active` | `false` |
 | `max` | `100` |
 | `redact` | `['authorization', 'cookie', 'set-cookie', 'api-key', 'apikey', 'x-api-key', 'idempotency-key']` |
+| `trace` | `false` |
+
+| Option | Type |
+|---|---|
+| `now` | function |
+| `onEntry` | function |
 
 Set `feature.debug.active` to enable it, then override any of the options above.
 
@@ -593,6 +669,10 @@ Idempotency.
 | `methods` | `['POST', 'PUT', 'PATCH', 'DELETE']` |
 | `ops` | `['create', 'update', 'remove']` |
 
+| Option | Type |
+|---|---|
+| `keygen` | function |
+
 Set `feature.idempotency.active` to enable it, then override any of the options above.
 
 ### metrics
@@ -602,6 +682,11 @@ Metrics.
 | Option | Default |
 |---|---|
 | `active` | `false` |
+
+| Option | Type |
+|---|---|
+| `now` | function |
+| `sink` | function |
 
 Set `feature.metrics.active` to enable it, then override any of the options above.
 
@@ -616,8 +701,14 @@ Paging.
 | `cursorParam` | `'cursor'` |
 | `firstVar` | `'first'` |
 | `limitParam` | `'limit'` |
+| `next` | `'auto'` |
 | `pageParam` | `'page'` |
 | `startPage` | `1` |
+
+| Option | Type |
+|---|---|
+| `limit` | number |
+| `ops` | list |
 
 Set `feature.paging.active` to enable it, then override any of the options above.
 
@@ -628,8 +719,13 @@ Rate limiting.
 | Option | Default |
 |---|---|
 | `active` | `false` |
-| `burst` | `5` |
 | `rate` | `5` |
+
+| Option | Type |
+|---|---|
+| `burst` | number |
+| `now` | function |
+| `sleep` | function |
 
 Set `feature.ratelimit.active` to enable it, then override any of the options above.
 
@@ -650,6 +746,11 @@ Retry.
 | `retries` | `2` |
 | `statuses` | `[408, 425, 429, 500, 502, 503, 504]` |
 
+| Option | Type |
+|---|---|
+| `jitter` | boolean |
+| `sleep` | function |
+
 Set `feature.retry.active` to enable it, then override any of the options above.
 
 `retry` wraps the transport, so its position among the other
@@ -664,8 +765,8 @@ Secrets.
 |---|---|
 | `active` | `false` |
 | `cache` | `true` |
-| `exchange` | `{active: false, method: 'POST', path: 'auth/token', redirect: 'refuse', refresh: '', request: 'refresh_token', response: 'access_token', retries: 1, statuses: [401]}` |
-| `name` | `'apikey'` |
+| `exchange` | `{active: false, grant: 'refresh_token', method: 'POST', path: 'auth/token', redirect: 'refuse', request: 'refresh_token', response: 'access_token', retries: 1, statuses: [401], url: ''}` |
+| `name` | `''` |
 | `providers` | `[]` |
 
 Set `feature.secrets.active` to enable it, then override any of the options above.
@@ -682,6 +783,12 @@ Test transport.
 |---|---|
 | `active` | `false` |
 
+| Option | Type |
+|---|---|
+| `binary` | map |
+| `entity` | map |
+| `net` | any |
+
 Set `feature.test.active` to enable it, then override any of the options above.
 
 ### timeout
@@ -692,6 +799,12 @@ Timeout.
 |---|---|
 | `active` | `false` |
 | `ms` | `30000` |
+
+| Option | Type |
+|---|---|
+| `clearTimer` | function |
+| `now` | function |
+| `setTimer` | function |
 
 Set `feature.timeout.active` to enable it, then override any of the options above.
 

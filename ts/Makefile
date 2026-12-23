@@ -1,19 +1,20 @@
 .PHONY: test coverage build clean publish
 
-# tsc emits to dist/ + dist-test/; the test runner reads dist-test/, so build first.
-test: build
+# npm test and npm run test-coverage build first, from an empty dist-test/, in
+# their pre scripts; a build here as well would compile the SDK twice.
+test:
 	npm test
 
 # Run the suite under the coverage gate (fails if SDK-source coverage drops
 # below the thresholds in package.json). Use in CI to catch regressions.
-coverage: build
+coverage:
 	npm run test-coverage
 
 build:
 	npm run build
 
 clean:
-	rm -rf dist dist-test node_modules
+	node -e "for (const p of ['dist', 'dist-test', 'node_modules']) require('fs').rmSync(p, { recursive: true, force: true })"
 
 # --- Release: publish to npm ----------------------------------------------
 # Compile, then publish this package to npm and push its release tag. Run headless
@@ -22,8 +23,8 @@ clean:
 #   boru vault exec --for=npm=<alias> --for=github=<alias> -- make publish
 # boru `--dry-run` injects a filler token we detect to rehearse (build only, no
 # publish/tag). set -e + tag-last: a failed publish never leaves a tag behind.
-SHELL := /bin/bash
-VERSION := $(shell node -p "require('./package.json').version")
+publish: SHELL := /bin/bash
+VERSION = $(shell node -p "require('./package.json').version")
 TAG := v$(VERSION)
 BORU_DRY_RUN_FILLER := BORU-DRY-RUN-FILLER-NOT-A-REAL-SECRET
 publish: test

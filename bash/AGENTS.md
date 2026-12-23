@@ -31,9 +31,13 @@ elementdemo_<entity>_list | jq length      # one function per entity operation
 ```
 
 Errors are JSON on stderr with a non-zero return. Configuration is
-environment-first: `ELEMENTDEMO_BASE`, `ELEMENTDEMO_MODE` (live or test),
-`ELEMENTDEMO_STORE`, and `ELEMENTDEMO_<FEATURE>_ACTIVE=1` per feature. The
-README documents all of it.
+environment-first, and every client option is read through the option
+table in the entry script (`ELEMENTDEMO_SDK_OPTION`): the variable is
+`ELEMENTDEMO_` and the option's path in upper case, with each dot as `_`,
+such as `ELEMENTDEMO_BASE`, `ELEMENTDEMO_ACCESS_TOKEN`,
+`ELEMENTDEMO_TEST_ACTIVE` and `ELEMENTDEMO_FEATURE_<NAME>_ACTIVE=1` per
+feature. A variable named for a key an option has left fails the request
+(`ELEMENTDEMO_SDK_REFUSED`). The README documents all of it.
 
 ## Test
 

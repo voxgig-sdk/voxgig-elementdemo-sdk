@@ -5,17 +5,19 @@
 # and jq on PATH. Entity operations (entity/*.sh) and features
 # (feature/*.sh) are generated around this core and call into it.
 #
-# Configuration is environment-first, like any shell tool:
+# Configuration is environment-first, like any shell tool, and every
+# client option is read through the option table the generated entry
+# script carries (ELEMENTDEMO_SDK_OPTION): an option is read from
+# ELEMENTDEMO_ and the path a caller sets it at, in upper case with each dot
+# as _, so `base` is ELEMENTDEMO_BASE, `test.active` is
+# ELEMENTDEMO_TEST_ACTIVE and `feature.retry.count` is
+# ELEMENTDEMO_FEATURE_RETRY_COUNT. A variable the table refuses
+# (ELEMENTDEMO_SDK_REFUSED), such as one named for a key an option has
+# left, fails the request before anything is sent.
 #
-#   ELEMENTDEMO_BASE     API base URL (default: the model's server URL,
-#                       set in the generated entry script)
-#   ELEMENTDEMO_MODE     live (default) or test
+# The settings below are this target's own, outside the table:
+#
 #   ELEMENTDEMO_STORE    test mode's JSON store file
-#   ELEMENTDEMO_HEADERS  extra headers, one 'Name: value' per line
-#   ELEMENTDEMO_SERVER_<NAME>
-#                       value for a {name} placeholder in the base URL
-#                       (OpenAPI server variables)
-#   ELEMENTDEMO_APIKEY   the credential sent as Authorization
 #   ELEMENTDEMO_REFRESH_TOKEN
 #                       a refresh token, when the API issues short-lived
 #                       access tokens (see ELEMENTDEMO_TOKEN_PATH)
@@ -26,9 +28,9 @@
 #                       ELEMENTDEMO_REFRESH_TOKEN is unset (default: .env)
 #
 # Features register themselves when sourced and are switched on per
-# feature: ELEMENTDEMO_<FEATURE>_ACTIVE=1 (test mode instead follows
-# ELEMENTDEMO_MODE, since it replaces the transport rather than wrapping
-# it).
+# feature with the option feature.<name>.active (the test feature also
+# follows test.active, since it replaces the transport rather than
+# wrapping it).
 
 ELEMENTDEMO_SDK_NAME="elementdemo"
 ELEMENTDEMO_SDK_VERSION="0.1.0"
@@ -41,11 +43,81 @@ _elementdemo_register_feature() {
   ELEMENTDEMO_SDK_FEATURES+=("$1")
 }
 
+# The row of the option table for an option id, as id|variable|default;
+# fails for an option this SDK does not read.
+_elementdemo_option_row() {
+  local row
+  for row in "${ELEMENTDEMO_SDK_OPTION[@]:-}"; do
+    [ "${row%%|*}" = "$1" ] && { printf '%s' "$row"; return 0; }
+  done
+  return 1
+}
+
+# The variable an option is read from.
+_elementdemo_option_var() {
+  local row rest
+  row=$(_elementdemo_option_row "$1") || return 1
+  rest="${row#*|}"
+  printf '%s' "${rest%%|*}"
+}
+
+# The value of an option: its variable where that is not empty, else the
+# default the table gives it.
+_elementdemo_option() {
+  local row rest var
+  row=$(_elementdemo_option_row "$1") || return 1
+  rest="${row#*|}"
+  var="${rest%%|*}"
+  if [ -n "${!var:-}" ]; then
+    printf '%s' "${!var}"
+  else
+    printf '%s' "${rest#*|}"
+  fi
+}
+
+# True when the caller set the option's variable.
+_elementdemo_option_given() {
+  local var
+  var=$(_elementdemo_option_var "$1") || return 1
+  [ -n "${!var:-}" ]
+}
+
+_elementdemo_truthy() {
+  [ "1" = "$1" ] || [ "true" = "$1" ]
+}
+
+# The first variable the table refuses that is set, as a JSON error on
+# stderr, naming the variable and the one to set; true when none is set.
+_elementdemo_refused() {
+  local row var rest code message
+  for row in "${ELEMENTDEMO_SDK_REFUSED[@]:-}"; do
+    [ -n "$row" ] || continue
+    var="${row%%|*}"
+    [ -n "${!var:-}" ] || continue
+    rest="${row#*|}"
+    code="${rest%%|*}"
+    rest="${rest#*|}"
+    message="${rest%%|*}"
+    jq -n --arg code "$code" --arg msg "${ELEMENTDEMO_SDK_TITLE}: ${message}" \
+      --arg var "$var" --arg use "${rest#*|}" \
+      '{error: $code, message: $msg, variable: $var, use: $use}' >&2
+    return 1
+  done
+  return 0
+}
+
+# Test mode: either switch, the client's test.active or the test
+# feature's own, as the other targets read them.
+_elementdemo_test_mode() {
+  _elementdemo_truthy "$(_elementdemo_option test.active)" ||
+    _elementdemo_truthy "$(_elementdemo_option feature.test.active)"
+}
+
 # True when the named feature is present AND switched on. The test
 # feature is the exception — it is the offline transport, so it follows
-# the mode rather than an _ACTIVE flag.
+# test mode.
 _elementdemo_feature_active() {
-  local name="$1" up flag
+  local name="$1"
   local present=1
   local f
   for f in "${ELEMENTDEMO_SDK_FEATURES[@]:-}"; do
@@ -54,13 +126,11 @@ _elementdemo_feature_active() {
   [ 0 = "$present" ] || return 1
 
   if [ "test" = "$name" ]; then
-    [ "test" = "${ELEMENTDEMO_MODE:-live}" ]
+    _elementdemo_test_mode
     return
   fi
 
-  up=$(printf '%s' "$name" | tr '[:lower:]' '[:upper:]')
-  flag=$(eval "printf '%s' \"\${ELEMENTDEMO_${up}_ACTIVE:-}\"")
-  [ "1" = "$flag" ] || [ "true" = "$flag" ]
+  _elementdemo_truthy "$(_elementdemo_option "feature.${name}.active")"
 }
 
 # Fire one hook across the active features, in registration order. Hook
@@ -80,7 +150,9 @@ _elementdemo_hooks() {
 # Emit a JSON error to stderr and fail. Every entity function surfaces
 # failure this way: JSON on stderr, non-zero return, nothing on stdout.
 _elementdemo_error() {
-  jq -n --arg code "$1" --arg msg "$2" '{error: $code, message: $msg}' >&2
+  local code="$1"
+  shift
+  jq -n --arg code "$code" --arg msg "$*" '{error: $code, message: $msg}' >&2
   return 1
 }
 
@@ -97,17 +169,21 @@ elementdemo_request() {
   local REQ_ENTITY="$5" REQ_OP="$6" REQ_ARGS="${7:-{\}}"
   local RESULT_BODY="" RESULT_STATUS=""
 
+  # The variables a caller set at keys an option has left fail the request
+  # before anything else runs, as the other targets' constructors do.
+  _elementdemo_refused || return 1
+
   local CURL_ARGS=()
   _elementdemo_hooks PreRequest
 
-  if [ "test" = "${ELEMENTDEMO_MODE:-live}" ]; then
+  if _elementdemo_test_mode; then
     if declare -F _elementdemo_feature_test_request >/dev/null 2>&1; then
       RESULT_BODY=$(_elementdemo_feature_test_request \
         "$REQ_METHOD" "$REQ_PATH" "$REQ_BODY" "$REQ_ENTITY" "$REQ_OP" "$REQ_ARGS") \
         || return $?
     else
       _elementdemo_error "no_test_feature" \
-        "ELEMENTDEMO_MODE=test but this SDK was generated without the test feature"
+        "test mode is on but this SDK was generated without the test feature"
       return 1
     fi
   else
@@ -132,18 +208,21 @@ elementdemo_request() {
 
       header_args=(-H 'content-type: application/json')
       if [ -n "${ELEMENTDEMO_SDK_CREDENTIAL}" ]; then
-        if [ -n "${ELEMENTDEMO_SDK_AUTH_PREFIX:-}" ]; then
-          header_args+=(-H "authorization: ${ELEMENTDEMO_SDK_AUTH_PREFIX} ${ELEMENTDEMO_SDK_CREDENTIAL}")
+        local _prefix
+        _prefix=$(_elementdemo_option auth.prefix)
+        if [ -n "$_prefix" ]; then
+          header_args+=(-H "${ELEMENTDEMO_SDK_AUTH_NAME}: ${_prefix} ${ELEMENTDEMO_SDK_CREDENTIAL}")
         else
-          header_args+=(-H "authorization: ${ELEMENTDEMO_SDK_CREDENTIAL}")
+          header_args+=(-H "${ELEMENTDEMO_SDK_AUTH_NAME}: ${ELEMENTDEMO_SDK_CREDENTIAL}")
         fi
       fi
 
-      if [ -n "${ELEMENTDEMO_HEADERS:-}" ]; then
-        local _line
+      local _headers _line
+      _headers=$(_elementdemo_option headers)
+      if [ -n "$_headers" ]; then
         while IFS= read -r _line; do
           [ -n "$_line" ] && header_args+=(-H "$_line")
-        done <<< "${ELEMENTDEMO_HEADERS}"
+        done <<< "$_headers"
       fi
 
       raw=$(curl -sS -X "$REQ_METHOD" "${header_args[@]}" \
@@ -157,10 +236,11 @@ elementdemo_request() {
       RESULT_BODY="${raw%$'\n'*}"
 
       # Retry only when a fresh token could actually change the answer:
-      # a 401, a first attempt, and no hard-coded ELEMENTDEMO_APIKEY (which
-      # names the credential to use and leaves no room for another).
+      # a 401, a first attempt, and no credential given in the credential
+      # option (which names the credential to use and leaves no room for
+      # another).
       if [ "$RESULT_STATUS" = "401" ] && [ 0 = "$attempt" ] &&
-         [ -z "${ELEMENTDEMO_APIKEY:-}" ] &&
+         ! _elementdemo_option_given "${ELEMENTDEMO_SDK_CREDENTIAL_OPTION:-}" &&
          _elementdemo_refresh_token >/dev/null 2>&1; then
         ELEMENTDEMO_SDK_ACCESS_TOKEN=""
         attempt=1
@@ -186,24 +266,25 @@ elementdemo_request() {
 #
 # A spec may template its server URL — http://host/api/{account_id} — and
 # the account is then a per-client value, not part of the SDK. Each
-# placeholder is replaced with ELEMENTDEMO_SERVER_<NAME>.
+# placeholder is replaced with the option server.variable.<name>.
 #
 # An unset placeholder is a hard ERROR rather than an empty string: a
 # request to a URL with a literal `{account_id}` in it fails somewhere far
 # from the cause, and an empty one silently addresses the wrong resource.
 _elementdemo_base() {
-  local base="${ELEMENTDEMO_BASE:-$ELEMENTDEMO_SDK_DEFAULT_BASE}"
-  local name up value
+  local base
+  base=$(_elementdemo_option base)
+  local name value
 
   for name in "${ELEMENTDEMO_SDK_SERVER_VARS[@]:-}"; do
     [ -n "$name" ] || continue
-    up=$(printf '%s' "$name" | tr '[:lower:]' '[:upper:]')
-    value=$(eval "printf '%s' \"\${ELEMENTDEMO_SERVER_${up}:-}\"")
+    value=$(_elementdemo_option "server.variable.${name}")
 
     if [ -z "$value" ]; then
-      _elementdemo_error "server_var" \
-        "the server variable '$name' is required: the API base URL is" \
-        "'$base' — set ELEMENTDEMO_SERVER_${up}"
+      _elementdemo_error "server_var_required" \
+        "${ELEMENTDEMO_SDK_TITLE}: the server variable '$name' is required:" \
+        "the API base URL is '$base' — set" \
+        "$(_elementdemo_option_var "server.variable.${name}")"
       return 1
     fi
 
@@ -294,10 +375,11 @@ _elementdemo_buy_token() {
 # Resolve the credential this request should carry into
 # ELEMENTDEMO_SDK_CREDENTIAL (empty for none).
 #
-# ELEMENTDEMO_APIKEY is an access token given directly. Otherwise, when a
-# refresh token is reachable, one is bought and reused until the API
-# refuses it. An API that declares no auth reaches neither, so the
-# credential stays empty and no header is sent.
+# The credential option holds an access token given directly. Otherwise,
+# when a refresh token is reachable, one is bought and reused until the API
+# refuses it. An API that declares no auth has no credential option, and
+# auth.active false sends none, so the credential stays empty and no
+# header is sent.
 #
 # Sets a variable rather than printing one, because buying a token has to
 # CACHE it: `$(...)` runs in a subshell, so a token bought there would be
@@ -306,8 +388,11 @@ _elementdemo_buy_token() {
 _elementdemo_credential() {
   ELEMENTDEMO_SDK_CREDENTIAL=""
 
-  if [ -n "${ELEMENTDEMO_APIKEY:-}" ]; then
-    ELEMENTDEMO_SDK_CREDENTIAL="${ELEMENTDEMO_APIKEY}"
+  [ -n "${ELEMENTDEMO_SDK_CREDENTIAL_OPTION:-}" ] || return 0
+  _elementdemo_truthy "$(_elementdemo_option auth.active)" || return 0
+
+  if _elementdemo_option_given "${ELEMENTDEMO_SDK_CREDENTIAL_OPTION}"; then
+    ELEMENTDEMO_SDK_CREDENTIAL=$(_elementdemo_option "${ELEMENTDEMO_SDK_CREDENTIAL_OPTION}")
     return 0
   fi
 

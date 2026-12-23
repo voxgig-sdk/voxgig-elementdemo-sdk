@@ -49,7 +49,7 @@ listed here: customise that and regenerate.
 
 | Feature | Template | Active hooks |
 | --- | --- | --- |
-| **debug** — Debug capture | `.sdk/tm/java/feature/DebugFeature.java` | `PreDone`, `PreRequest`, `PreResponse`, `PreUnexpected` |
+| **debug** — Debug capture | `.sdk/tm/java/feature/DebugFeature.java` | `PreDone`, `PrePoint`, `PreRequest`, `PreResponse`, `PreUnexpected` |
 | **elementcard** — ASCII periodic-table tile for element-shaped results | `.sdk/tm/java/feature/ElementcardFeature.java` | `PreResult` |
 | **idempotency** — Idempotency | `.sdk/tm/java/feature/IdempotencyFeature.java` | `PreRequest` |
 | **metrics** — Metrics | `.sdk/tm/java/feature/MetricsFeature.java` | `PreDone`, `PrePoint`, `PreUnexpected` |

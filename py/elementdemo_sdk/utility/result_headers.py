@@ -1,7 +1,14 @@
 # Elementdemo SDK utility: result_headers
 
+from __future__ import annotations
+from typing import TYPE_CHECKING
 
-def result_headers_util(ctx):
+if TYPE_CHECKING:
+    from elementdemo_sdk.core.context import ElementdemoContext
+    from elementdemo_sdk.core.result import ElementdemoResult
+
+
+def result_headers_util(ctx: ElementdemoContext) -> ElementdemoResult | None:
     response = ctx.response
     result = ctx.result
 

@@ -1,6 +1,7 @@
 package core
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"math/rand"
@@ -21,7 +22,9 @@ type Context struct {
 	Point    map[string]any
 	Config   map[string]any
 	Entopts  map[string]any
-	Options  map[string]any
+	Options  map[string]any // Go cannot guard it; the root context's is a copy, so no write reaches a request
+	Optable  []any          // the option table make-options builds; read it through Option
+	CleanCfg any            // the clean registry, beside the options rather than in them
 	Opmap    map[string]*Operation
 	Opmu     *sync.Mutex
 	Response *Response
@@ -31,8 +34,13 @@ type Context struct {
 	Reqdata  map[string]any
 	Match    map[string]any
 	Reqmatch map[string]any
-	Entity   Entity
-	Shared   map[string]any
+	// The values of the point's binary fields, lifted out of Reqdata; nil
+	// until the lift has run.
+	Sources map[string]any
+	Entity  Entity
+	Shared  map[string]any
+	// A binary handle's transfer: the control's own record, counted in place.
+	Transfer *Transfer
 }
 
 func NewContext(ctxmap map[string]any, basectx *Context) *Context {
@@ -61,10 +69,11 @@ func NewContext(ctxmap map[string]any, basectx *Context) *Context {
 		ctx.Utility = basectx.Utility
 	}
 
-	// Ctrl
-	ctx.Ctrl = &Control{}
+	// A control or meta is made only where the base's is not taken: an
+	// entity's context, made for every listed record, takes both.
 	if c := getCtxProp(ctxmap, "ctrl"); c != nil {
 		if cm, ok := c.(map[string]any); ok {
+			ctx.Ctrl = &Control{}
 			if t, ok := cm["throw"]; ok {
 				if b, ok := t.(bool); ok {
 					ctx.Ctrl.Throw = &b
@@ -80,26 +89,44 @@ func NewContext(ctxmap map[string]any, basectx *Context) *Context {
 					ctx.Ctrl.Actor = as
 				}
 			}
+			if a, ok := cm["accept"].(string); ok {
+				ctx.Ctrl.Accept = a
+			}
 			if p, ok := cm["paging"]; ok {
 				if pm, ok := p.(map[string]any); ok {
 					ctx.Ctrl.Paging = pm
 				}
 			}
+			ctx.Ctrl.Transfer = transferOf(cm["transfer"])
+			if p, ok := cm["progress"].(func(map[string]any)); ok {
+				ctx.Ctrl.Progress = p
+			}
+			if s, ok := cm["signal"].(context.Context); ok {
+				ctx.Ctrl.Signal = s
+			}
+			ctx.Ctrl.Headers = headersOf(cm["headers"])
 		} else if ctrl, ok := c.(*Control); ok {
 			ctx.Ctrl = ctrl
+		} else {
+			ctx.Ctrl = &Control{}
 		}
 	} else if basectx != nil && basectx.Ctrl != nil && getCtxProp(ctxmap, "opname") == nil {
 		ctx.Ctrl = basectx.Ctrl
+	} else {
+		ctx.Ctrl = &Control{}
 	}
 
 	// Meta
-	ctx.Meta = map[string]any{}
 	if m := getCtxProp(ctxmap, "meta"); m != nil {
 		if mm, ok := m.(map[string]any); ok {
 			ctx.Meta = mm
+		} else {
+			ctx.Meta = map[string]any{}
 		}
 	} else if basectx != nil && basectx.Meta != nil {
 		ctx.Meta = basectx.Meta
+	} else {
+		ctx.Meta = map[string]any{}
 	}
 
 	// Config
@@ -130,6 +157,16 @@ func NewContext(ctxmap map[string]any, basectx *Context) *Context {
 	}
 	if ctx.Options == nil && basectx != nil {
 		ctx.Options = basectx.Options
+	}
+	if t, ok := getCtxProp(ctxmap, "optable").([]any); ok {
+		ctx.Optable = t
+	} else if basectx != nil {
+		ctx.Optable = basectx.Optable
+	}
+	if cc := getCtxProp(ctxmap, "cleancfg"); cc != nil {
+		ctx.CleanCfg = cc
+	} else if basectx != nil {
+		ctx.CleanCfg = basectx.CleanCfg
 	}
 
 	// Entity
@@ -231,7 +268,35 @@ func NewContext(ctxmap map[string]any, basectx *Context) *Context {
 	opname, _ := getCtxProp(ctxmap, "opname").(string)
 	ctx.Op = ctx.resolveOp(opname)
 
+	ctx.Transfer = ctx.Ctrl.Transfer
+
 	return ctx
+}
+
+func headersOf(val any) map[string]any {
+	switch hs := val.(type) {
+	case map[string]any:
+		return hs
+	case map[string]string:
+		out := make(map[string]any, len(hs))
+		for name, value := range hs {
+			out[name] = value
+		}
+		return out
+	}
+	return nil
+}
+
+func transferOf(val any) *Transfer {
+	switch tr := val.(type) {
+	case *Transfer:
+		return tr
+	case map[string]any:
+		slot, _ := tr["slot"].(string)
+		direction, _ := tr["direction"].(string)
+		return &Transfer{Slot: slot, Direction: direction}
+	}
+	return nil
 }
 
 func (ctx *Context) resolveOp(opname string) *Operation {

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 import random
+import threading
 
 from elementdemo_sdk.feature.base_feature import ElementdemoBaseFeature
 
@@ -21,6 +22,7 @@ class ElementdemoIdempotencyFeature(ElementdemoBaseFeature):
         self.active = True
         self.client = None
         self.options = {}
+        self._lock = threading.Lock()
 
     def init(self, ctx, options):
         self.client = ctx.client
@@ -54,12 +56,13 @@ class ElementdemoIdempotencyFeature(ElementdemoBaseFeature):
         spec.headers[header] = key
 
         client = self.client
-        track = getattr(client, "_idempotency", None)
-        if track is None:
-            track = {"issued": 0, "last": None}
-            client._idempotency = track
-        track["issued"] += 1
-        track["last"] = key
+        with self._lock:
+            track = getattr(client, "_idempotency", None)
+            if track is None:
+                track = {"issued": 0, "last": None}
+                client._idempotency = track
+            track["issued"] += 1
+            track["last"] = key
 
     def _mutating(self, ctx):
         methods = self.options.get("methods") or ["POST", "PUT", "PATCH", "DELETE"]

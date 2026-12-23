@@ -1,14 +1,10 @@
 package sdktest
 
 import (
-	"encoding/json"
 	"fmt"
 	"os"
-	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
-	"time"
 
 	sdk "github.com/voxgig-sdk/voxgig-elementdemo-sdk/go"
 	"github.com/voxgig-sdk/voxgig-elementdemo-sdk/go/core"
@@ -36,12 +32,54 @@ func TestIsotopeEntity(t *testing.T) {
 		if !fhHasFeature("validate") {
 			t.Skip("feature not present in this SDK: validate")
 		}
-		client := sdk.TestSDK(nil, map[string]any{
-			"feature": map[string]any{"validate": map[string]any{"active": true}},
-		})
+		called := 0
+		sink := func(map[string]any) { called++; panic("sink failure") }
+		client := sdk.TestSDK(nil, atPath(map[string]any{
+			"feature": map[string]any{"validate": map[string]any{"active": true, "sink": sink}},
+		}))
 		_, err := client.Isotope(nil).List(map[string]any{"element_id": 1}, nil)
 		if sdkerr, ok := err.(*core.ElementdemoError); !ok || "validate_failed" != sdkerr.Code {
 			t.Fatalf("expected validate_failed, got %v", err)
+		}
+		if 1 != called {
+			t.Fatalf("expected the sink once, got %d call(s)", called)
+		}
+	})
+
+	t.Run("create-route", func(t *testing.T) {
+		client := sdk.TestSDK(nil, nil)
+		given := func() map[string]any { return map[string]any{"element_id": "route101"} }
+		dflt := sdk.TestSDK(nil, atPath(map[string]any{"params": given()}))
+		for i, call := range []struct {
+			ent  core.ElementdemoEntityBase
+			data map[string]any
+		}{{client.Isotope(given()), map[string]any{}}, {client.Isotope(nil), given()},
+			{dflt.Isotope(nil), map[string]any{}}} {
+			explain := map[string]any{}
+			if _, err := call.ent.Create(call.data, map[string]any{"explain": explain}); err != nil {
+				t.Fatalf("create %d: %v", i, err)
+			}
+			fetchdef, _ := explain["fetchdef"].(map[string]any)
+			url, _ := fetchdef["url"].(string)
+			for _, val := range []string{"route101"} {
+				if !strings.Contains(url, val) {
+					t.Fatalf("create %d: %q lacks %q", i, url, val)
+				}
+			}
+		}
+	})
+
+	t.Run("direct-route", func(t *testing.T) {
+		dflt := sdk.TestSDK(nil, atPath(map[string]any{"params": map[string]any{"element_id": "route101"}}))
+		fetchdef, err := dflt.Prepare(map[string]any{"path": "/element/{element_id}/isotope", "method": "GET"})
+		if err != nil {
+			t.Fatalf("prepare: %v", err)
+		}
+		url, _ := fetchdef["url"].(string)
+		for _, val := range []string{"route101"} {
+			if !strings.Contains(url, val) {
+				t.Fatalf("%q lacks %q", url, val)
+			}
 		}
 	})
 
@@ -271,9 +309,21 @@ func TestIsotopeEntity(t *testing.T) {
 		} else {
 			isotopeRef01MatchRm0["element_id"] = setup.idmap["element01"]
 		}
+		if !setup.live {
+			isotopeRef01MatchRm0Found, err := isotopeRef01Ent.Load(isotopeRef01MatchRm0, nil)
+			if err != nil || !liveSameId(core.ToMapAny(entityData(isotopeRef01MatchRm0Found))["id"], isotopeRef01Data["id"]) {
+				t.Fatalf("load before remove failed: %v", err)
+			}
+		}
 		_, err = isotopeRef01Ent.Remove(isotopeRef01MatchRm0, nil)
 		if err != nil {
 			t.Fatalf("remove failed: %v", err)
+		}
+		if !setup.live {
+			_, err = isotopeRef01Ent.Load(isotopeRef01MatchRm0, nil)
+			if nf, ok := err.(interface{ NotFound() bool }); !ok || !nf.NotFound() {
+				t.Fatalf("expected the removed record to be not found: %v", err)
+			}
 		}
 
 		if setup.live {
@@ -302,95 +352,11 @@ func TestIsotopeEntity(t *testing.T) {
 }
 
 func isotopeBasicSetup(extra map[string]any) *entityTestSetup {
-	loadEnvLocal()
-
-	_, filename, _, _ := runtime.Caller(0)
-	dir := filepath.Dir(filename)
-
-	entityDataFile := filepath.Join(dir, "..", "..", ".sdk", "test", "entity", "isotope", "IsotopeTestData.json")
-
-	entityDataSource, err := os.ReadFile(entityDataFile)
-	if err != nil {
-		panic("failed to read isotope test data: " + err.Error())
-	}
-
-	var entityData map[string]any
-	if err := json.Unmarshal(entityDataSource, &entityData); err != nil {
-		panic("failed to parse isotope test data: " + err.Error())
-	}
-
-	options := map[string]any{}
-	options["entity"] = entityData["existing"]
-
-	client := sdk.TestSDK(options, extra)
-
-	// Generate idmap via transform, matching TS pattern.
-	idmap, _ := vs.Transform(
-		[]any{"isotope01", "isotope02", "isotope03", "element01", "element02", "element03"},
-		map[string]any{
-			"`$PACK`": []any{"", map[string]any{
-				"`$KEY`": "`$COPY`",
-				"`$VAL`": []any{"`$FORMAT`", "upper", "`$COPY`"},
-			}},
-		},
-	)
-
-	// Whether *_ENTID supplied the idmap, read before envOverride consumes it:
-	// without it, the ids a live flow binds are the fixture's synthetic ones.
-	entidEnvRaw := os.Getenv("ELEMENTDEMO_TEST_ISOTOPE_ENTID")
-	idmapOverridden := entidEnvRaw != "" && strings.HasPrefix(strings.TrimSpace(entidEnvRaw), "{")
-
-	env := envOverride(map[string]any{
-		"ELEMENTDEMO_TEST_ISOTOPE_ENTID": idmap,
-		"ELEMENTDEMO_TEST_LIVE":      "FALSE",
-		"ELEMENTDEMO_TEST_EXPLAIN":   "FALSE",
-		"ELEMENTDEMO_APIKEY":         "",
-		"ELEMENTDEMO_SERVER_ACCOUNT_ID": "",
-	})
-
-	idmapResolved := core.ToMapAny(env["ELEMENTDEMO_TEST_ISOTOPE_ENTID"])
-	if idmapResolved == nil {
-		idmapResolved = core.ToMapAny(idmap)
-	}
-	// Add element_id alias for update test.
-	if idmapResolved["element_id"] == nil {
-		idmapResolved["element_id"] = idmapResolved["element01"]
-	}
-
-	if env["ELEMENTDEMO_TEST_LIVE"] == "TRUE" {
-		// An empty map, not a nil one: Merge returns nil when its last entry
-		// is nil, and BasicSetup is normally called with no extras - so a
-		// bare nil silently discarded the apikey and server values below.
-		extraOpts := extra
-		if extraOpts == nil {
-			extraOpts = map[string]any{}
-		}
-
-		mergedOpts := vs.Merge([]any{
-			// liveClientOptions() FIRST, so the generated fields below win:
-			// sdk-test-control.json's test.client.options adds to the live
-			// client, it does not redirect it.
-			liveClientOptions(),
-			map[string]any{
-				"apikey": env["ELEMENTDEMO_APIKEY"],
-				"server": map[string]any{
-					"account_id": env["ELEMENTDEMO_SERVER_ACCOUNT_ID"],
-				},
-			},
-			extraOpts,
-		})
-		client = newClient(core.ToMapAny(mergedOpts))
-	}
-
-	live := env["ELEMENTDEMO_TEST_LIVE"] == "TRUE"
-	return &entityTestSetup{
-		client:        client,
-		data:          entityData,
-		idmap:         idmapResolved,
-		env:           env,
-		explain:       env["ELEMENTDEMO_TEST_EXPLAIN"] == "TRUE",
-		live:          live,
-		syntheticOnly: live && !idmapOverridden,
-		now:           time.Now().UnixMilli(),
-	}
+	return setupEntity(entitySetupSpec{
+		name:    "isotope",
+		data:    "IsotopeTestData.json",
+		entid:   "ELEMENTDEMO_TEST_ISOTOPE_ENTID",
+		idnames: []any{"isotope01", "isotope02", "isotope03", "element01", "element02", "element03"},
+		aliases: [][2]string{{"element_id", "element01"}},
+	}, extra)
 }

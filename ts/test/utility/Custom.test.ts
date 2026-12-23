@@ -3,13 +3,14 @@ import { test, describe } from 'node:test'
 import { equal } from 'node:assert'
 
 import { ElementdemoSDK } from '../..'
+import { atPath, credential } from './index'
 
 
 describe('Custom', () => {
 
   test('basic', async () => {
-    const client = ElementdemoSDK.test({}, {
-      apikey: 'APIKEY01',
+    const client = ElementdemoSDK.test({}, atPath({
+      ...credential('APIKEY01'),
 
       // NOTE: original utility.options must remain in place.
       utility: {
@@ -35,7 +36,7 @@ describe('Custom', () => {
         result: () => ({ util: 'RESULT' }),
         spec: () => ({ util: 'SPEC' }),
       }
-    })
+    }))
 
     const u: any = client.utility()
 

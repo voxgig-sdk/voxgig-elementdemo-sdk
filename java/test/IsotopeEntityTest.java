@@ -192,7 +192,19 @@ public class IsotopeEntityTest {
     isotopeRef01MatchRm0.put("id", isotopeRef01Data.get("id"));
     isotopeRef01MatchRm0.put("element_id", null != setup.idmap.get("element_id")
         ? setup.idmap.get("element_id") : setup.idmap.get("element01"));
+    if (!setup.live) {
+      assertTrue(RunnerSupport.liveSameId(Helpers.toMapAny(((SdkEntity) isotopeRef01Ent.load(isotopeRef01MatchRm0, null)).data()).get("id"), isotopeRef01Data.get("id")), "the record loads before remove");
+    }
     isotopeRef01Ent.remove(isotopeRef01MatchRm0, null);
+    if (!setup.live) {
+      boolean isotopeRef01MatchRm0Gone = false;
+      try {
+        isotopeRef01Ent.load(isotopeRef01MatchRm0, null);
+      } catch (RuntimeException err) {
+        isotopeRef01MatchRm0Gone = err instanceof SdkError && ((SdkError) err).notFound();
+      }
+      assertTrue(isotopeRef01MatchRm0Gone, "the removed record must not load");
+    }
 
     if (setup.live) {
       RunnerSupport.livePace();
@@ -214,18 +226,51 @@ public class IsotopeEntityTest {
   }
 
   static boolean hasFeature(String name) {
-    Map<String, Object> fm = Helpers.toMapAny(Config.makeConfig().get("feature"));
+    Map<String, Object> fm = Helpers.toMapAny(Config.sharedConfig().get("feature"));
     return fm != null && fm.get(name) != null;
   }
 
   @Test
   public void validate() {
     Assumptions.assumeTrue(hasFeature("validate"), "feature not present in this SDK: validate");
-    ElementdemoSDK client = ElementdemoSDK.testSDK(null,
-        Struct.jm("feature", Struct.jm("validate", Struct.jm("active", true))));
+    ElementdemoSDK client = ElementdemoSDK.testSDK(null, RunnerSupport.atPath(
+        Struct.jm("feature", Struct.jm("validate", Struct.jm("active", true)))));
     SdkError err = assertThrows(SdkError.class, () ->
         client.isotope(null).list(Struct.jm("element_id", 1), null));
     assertEquals("validate_failed", err.code);
+  }
+
+  @Test
+  public void createRoute() {
+    ElementdemoSDK client = ElementdemoSDK.testSDK();
+    SdkEntity onEntity = client.isotope(Struct.jm("element_id", "route101"));
+    routeReached(onEntity, Struct.jm());
+    routeReached(client.isotope(null), Struct.jm("element_id", "route101"));
+    routeReached(ElementdemoSDK.testSDK(null, RunnerSupport.atPath(Struct.jm("params", Struct.jm("element_id", "route101"))))
+        .isotope(null), Struct.jm());
+  }
+
+  @SuppressWarnings("unchecked")
+  private static void routeReached(SdkEntity ent, Map<String, Object> data) {
+    Map<String, Object> explain = new LinkedHashMap<>();
+    Map<String, Object> ctrl = new LinkedHashMap<>();
+    ctrl.put("explain", explain);
+    assertTrue(ent == ent.create(data, ctrl));
+    String url = String.valueOf(((Map<String, Object>) explain.get("fetchdef")).get("url"));
+    for (Object val : Struct.jm("element_id", "route101").values()) {
+      assertTrue(url.contains(String.valueOf(val)), url);
+    }
+  }
+
+  @Test
+  public void directRoute() {
+    Map<String, Object> given = Struct.jm("element_id", "route101");
+    Map<String, Object> fetchdef = ElementdemoSDK.testSDK(null, RunnerSupport.atPath(Struct.jm("params", given)))
+        .prepare(Struct.jm("path", "/element/{element_id}/isotope", "method", "GET"));
+    String url = String.valueOf(fetchdef.get("url"));
+    for (Object val : given.values()) {
+      assertTrue(url.contains(String.valueOf(val)), url);
+    }
   }
 
   static RunnerSupport.EntityTestSetup isotopeBasicSetup(Map<String, Object> extra) {
@@ -244,7 +289,7 @@ public class IsotopeEntityTest {
     Map<String, Object> options = new LinkedHashMap<>();
     options.put("entity", entityData.get("existing"));
 
-    ElementdemoSDK client = ElementdemoSDK.testSDK(options, extra);
+    ElementdemoSDK client = ElementdemoSDK.testSDK(options, RunnerSupport.atPath(extra));
 
     // Generate idmap via transform, matching TS pattern.
     List<Object> idnames = new ArrayList<>();
@@ -289,18 +334,20 @@ public class IsotopeEntityTest {
       // client; the generated fields below overwrite anything they name.
       Map<String, Object> liveOpts =
           new LinkedHashMap<>(RunnerSupport.liveClientOptions());
-      liveOpts.put("apikey", env.get("ELEMENTDEMO_APIKEY"));
+      liveOpts.putAll(RunnerSupport.credential(env.get("ELEMENTDEMO_APIKEY")));
       Map<String, Object> serveropt = new LinkedHashMap<>();
       serveropt.put("account_id", env.get("ELEMENTDEMO_SERVER_ACCOUNT_ID"));
-      liveOpts.put("server", serveropt);
+      Map<String, Object> serverwrap = new LinkedHashMap<>();
+      serverwrap.put("variable", serveropt);
+      liveOpts.put("server", serverwrap);
       // An empty map, not a null one: merge answers null when its last
       // entry is null, and basicSetup is normally called with no extras -
-      // so a bare null silently discarded the apikey and server values
+      // so a bare null silently discarded the credential and server values
       // above.
       Map<String, Object> extraOpts =
           extra == null ? new LinkedHashMap<>() : extra;
       Object mergedOpts = Struct.merge(Struct.jt(liveOpts, extraOpts));
-      client = new ElementdemoSDK(Helpers.toMapAny(mergedOpts));
+      client = new ElementdemoSDK(RunnerSupport.atPath(Helpers.toMapAny(mergedOpts)));
     }
 
     RunnerSupport.EntityTestSetup setup = new RunnerSupport.EntityTestSetup();

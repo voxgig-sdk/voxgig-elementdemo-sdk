@@ -556,12 +556,18 @@ func omniCtx(arg any, client *sdk.ElementdemoSDK, utility *sdk.Utility) *sdk.Con
 
 	ctx := sdk.NewContext(ctxmap, nil)
 
+	if out, ok := ctxmap["out"].(map[string]any); ok {
+		for key, val := range out {
+			ctx.Out[key] = val
+		}
+	}
+
 	if client != nil {
 		ctx.Client = client
 		ctx.Utility = utility
 	}
 	if ctx.Options == nil && client != nil {
-		ctx.Options = client.OptionsMap()
+		ctx.Options = client.Options()
 	}
 
 	// Handle spec from JSON map (NewContext expects *Spec, but JSON gives map)

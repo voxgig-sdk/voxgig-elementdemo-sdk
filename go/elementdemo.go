@@ -27,6 +27,8 @@ type Response = core.Response
 type Operation = core.Operation
 type Control = core.Control
 type ElementdemoError = core.ElementdemoError
+type BinarySource = core.BinarySource
+type ParamDef = core.ParamDef
 
 // BaseFeature from feature package.
 type BaseFeature = feature.BaseFeature
@@ -89,6 +91,9 @@ var NewResponse = core.NewResponse
 var NewOperation = core.NewOperation
 var MakeConfig = core.MakeConfig
 var SharedConfig = core.SharedConfig
+
+// Builds the file sources a binary field or a raw body takes.
+var Binary = core.BinaryMaker{}
 
 // No-arg convenience constructors. Go has no default-argument syntax,
 // so these aliases let callers write `sdk.New()` / `sdk.Test()`

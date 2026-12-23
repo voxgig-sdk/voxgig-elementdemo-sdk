@@ -16,6 +16,7 @@ import type {
 
 import type {
   Element,
+  ElementMatch,
   ElementLoadMatch,
   ElementListMatch,
   ElementCreateData,
@@ -23,7 +24,8 @@ import type {
   ElementRemoveMatch,
 } from '../ElementdemoTypes'
 
-class ElementEntity extends ElementdemoEntityBase<Element> {
+
+class ElementEntity extends ElementdemoEntityBase<Element, ElementMatch> {
 
   constructor(client: ElementdemoSDK, entopts: any) {
     super(client, entopts)
@@ -36,6 +38,8 @@ class ElementEntity extends ElementdemoEntityBase<Element> {
   make(this: ElementEntity) {
     return new ElementEntity(this._client, this.entopts())
   }
+
+
 
 
 
@@ -57,6 +61,7 @@ class ElementEntity extends ElementdemoEntityBase<Element> {
     } = utility
 
     let fres: Promise<any> | undefined = undefined
+    let predone = false
 
     let ctx: Context = makeContext({
       opname: 'load',
@@ -117,6 +122,7 @@ class ElementEntity extends ElementdemoEntityBase<Element> {
       }
 
 
+      predone = true
 
       fres = featureHook(ctx, 'PreDone')
       if (fres instanceof Promise) { await fres }
@@ -160,6 +166,12 @@ class ElementEntity extends ElementdemoEntityBase<Element> {
         return undefined as any
       }
     }
+    finally {
+      // A refusal, a failed step or a throw left before PreDone.
+      if (!predone) {
+        await this._lateDone(ctx)
+      }
+    }
   }
 
 
@@ -182,6 +194,7 @@ class ElementEntity extends ElementdemoEntityBase<Element> {
     } = utility
 
     let fres: Promise<any> | undefined = undefined
+    let predone = false
 
     let ctx: Context = makeContext({
       opname: 'list',
@@ -242,6 +255,7 @@ class ElementEntity extends ElementdemoEntityBase<Element> {
       }
 
 
+      predone = true
 
       fres = featureHook(ctx, 'PreDone')
       if (fres instanceof Promise) { await fres }
@@ -279,6 +293,12 @@ class ElementEntity extends ElementdemoEntityBase<Element> {
         return undefined as any
       }
     }
+    finally {
+      // A refusal, a failed step or a throw left before PreDone.
+      if (!predone) {
+        await this._lateDone(ctx)
+      }
+    }
   }
 
 
@@ -300,6 +320,7 @@ class ElementEntity extends ElementdemoEntityBase<Element> {
     } = utility
 
     let fres: Promise<any> | undefined = undefined
+    let predone = false
 
     let ctx: Context = makeContext({
       opname: 'create',
@@ -360,6 +381,7 @@ class ElementEntity extends ElementdemoEntityBase<Element> {
       }
 
 
+      predone = true
 
       fres = featureHook(ctx, 'PreDone')
       if (fres instanceof Promise) { await fres }
@@ -399,6 +421,12 @@ class ElementEntity extends ElementdemoEntityBase<Element> {
         return undefined as any
       }
     }
+    finally {
+      // A refusal, a failed step or a throw left before PreDone.
+      if (!predone) {
+        await this._lateDone(ctx)
+      }
+    }
   }
 
 
@@ -421,6 +449,7 @@ class ElementEntity extends ElementdemoEntityBase<Element> {
     } = utility
 
     let fres: Promise<any> | undefined = undefined
+    let predone = false
 
     let ctx: Context = makeContext({
       opname: 'update',
@@ -482,6 +511,7 @@ class ElementEntity extends ElementdemoEntityBase<Element> {
       }
 
 
+      predone = true
 
       fres = featureHook(ctx, 'PreDone')
       if (fres instanceof Promise) { await fres }
@@ -525,6 +555,12 @@ class ElementEntity extends ElementdemoEntityBase<Element> {
         return undefined as any
       }
     }
+    finally {
+      // A refusal, a failed step or a throw left before PreDone.
+      if (!predone) {
+        await this._lateDone(ctx)
+      }
+    }
   }
 
 
@@ -550,6 +586,7 @@ class ElementEntity extends ElementdemoEntityBase<Element> {
     } = utility
 
     let fres: Promise<any> | undefined = undefined
+    let predone = false
 
     let ctx: Context = makeContext({
       opname: 'remove',
@@ -611,6 +648,7 @@ class ElementEntity extends ElementdemoEntityBase<Element> {
       }
 
 
+      predone = true
 
       fres = featureHook(ctx, 'PreDone')
       if (fres instanceof Promise) { await fres }
@@ -657,6 +695,12 @@ class ElementEntity extends ElementdemoEntityBase<Element> {
         // Off-happy-path (throw disabled): typed as any so the method's
         // Promise<ElementEntity> return stays clean under strict null checks.
         return undefined as any
+      }
+    }
+    finally {
+      // A refusal, a failed step or a throw left before PreDone.
+      if (!predone) {
+        await this._lateDone(ctx)
       }
     }
   }

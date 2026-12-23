@@ -49,14 +49,14 @@ listed here: customise that and regenerate.
 
 | Feature | Template | Active hooks |
 | --- | --- | --- |
-| **debug** — Debug capture | `.sdk/tm/go/feature/debug_feature.go` | `PreDone`, `PreRequest`, `PreResponse`, `PreUnexpected` |
+| **debug** — Debug capture | `.sdk/tm/go/feature/debug_feature.go` | `PreDone`, `PrePoint`, `PreRequest`, `PreResponse`, `PreUnexpected` |
 | **elementcard** — ASCII periodic-table tile for element-shaped results | `.sdk/tm/go/feature/elementcard_feature.go` | `PreResult` |
 | **idempotency** — Idempotency | `.sdk/tm/go/feature/idempotency_feature.go` | `PreRequest` |
 | **metrics** — Metrics | `.sdk/tm/go/feature/metrics_feature.go` | `PreDone`, `PrePoint`, `PreUnexpected` |
 | **paging** — Paging | `.sdk/tm/go/feature/paging_feature.go` | `PreRequest`, `PreResult` |
 | **ratelimit** — Rate limiting | `.sdk/tm/go/feature/ratelimit_feature.go` | — |
 | **retry** — Retry | `.sdk/tm/go/feature/retry_feature.go` | — |
-| **secrets** — Secrets | `.sdk/tm/go/feature/secrets/` | `PreSpec` |
+| **secrets** — Secrets | `.sdk/tm/go/feature/secrets_feature.go` | `PreSpec` |
 | **test** — Test transport | `.sdk/tm/go/feature/test_feature.go` | `GetData`, `GetMatch`, `PostConstruct`, `PostConstructEntity`, `PrePoint`, `PreRequest`, `PreResponse`, `PreResult`, `PreSpec`, `SetData`, `SetMatch` |
 | **timeout** — Timeout | `.sdk/tm/go/feature/timeout_feature.go` | — |
 

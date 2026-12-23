@@ -2,6 +2,7 @@
 
 import Path from 'node:path'
 import * as Fs from 'node:fs'
+import { createHash } from 'node:crypto'
 
 import { test, describe, afterEach } from 'node:test'
 import assert from 'node:assert'
@@ -13,6 +14,7 @@ import { ElementdemoSDK, BaseFeature, config, stdutil } from '../../..'
 
 import {
   envOverride,
+  fileContent,
   liveClientOptions,
   liveDelay,
   loadEnvLocal,
@@ -23,6 +25,7 @@ import {
   makeValid,
   maybeSkipControl,
 } from '../../utility'
+import { atPath, credential, extendedClient } from '../../utility/index'
 
 
 loadEnvLocal(__dirname + '/../../../../.env.local')
@@ -61,7 +64,7 @@ describe('GroupEntity', async () => {
       .stream('list', undefined, { ctrl: { throw: false } })) { }
 
     if (null != (config as any).feature?.rbac) {
-      const denied = ElementdemoSDK.test(undefined, { feature: { rbac: { active: true, deny: true } } })
+      const denied = ElementdemoSDK.test(undefined, atPath({ feature: { rbac: { active: true, deny: true } } }))
       await assert.rejects(async () => {
         for await (const _item of denied.Group().stream('list')) { }
       }, (err: any) => 'rbac_denied' === err.code)
@@ -78,7 +81,7 @@ describe('GroupEntity', async () => {
 
   test('unexpected', async () => {
     const hook = new FailHook()
-    const client = new ElementdemoSDK({ feature: { test: { active: true } }, extend: [hook] })
+    const client = extendedClient({ feature: { test: { active: true } }, extend: [hook] })
     await assert.rejects(client.Group().list(), /hook failed/)
     assert(0 < hook.unexpected)
 
@@ -92,7 +95,7 @@ describe('GroupEntity', async () => {
       t.skip('feature not present in this SDK: validate')
       return
     }
-    const client = ElementdemoSDK.test(undefined, { feature: { validate: { active: true } } })
+    const client = ElementdemoSDK.test(undefined, atPath({ feature: { validate: { active: true } } }))
     await assert.rejects(client.Group().list({"cas":1} as any),
       (err: any) => 'validate_failed' === err.code)
   })
@@ -109,7 +112,7 @@ describe('GroupEntity', async () => {
     
     const setup = basicSetup()
     if (setup.live) {
-      return runLiveEntity(setup, {"active":true,"alias":{"field":{}},"fields":{"cas":{"a":true,"h":"Cas","n":"cas","r":true,"sh":"CAS group designation.","t":"`$STRING`","key$":"cas","index$":0},"id":{"a":true,"h":"Id","n":"id","r":true,"sh":"Group identifier, g1 to g18.","t":"`$STRING`","key$":"id","index$":1},"name":{"a":true,"h":"Name","n":"name","r":false,"sh":"Trivial name, where one exists.","t":"`$STRING`","key$":"name","index$":2},"number":{"a":true,"h":"Number","n":"number","r":true,"sh":"Group number, 1 to 18.","t":"`$INTEGER`","key$":"number","index$":3}},"id":{"field":"id","name":"id"},"name":"group","op":{"list":{"input":"data","name":"list","points":[{"a":true,"co":{"id":"GET /group","source":"openapi3","version":2},"g":{},"k":"http","m":"GET","o":"/group","q":{},"r":{},"rs":{"kind":"json","media":"application/json"},"s":[{"lit":"group"}],"t":{"req":"`reqdata`","res":"`body`"},"index$":0}],"key$":"list"},"load":{"input":"data","name":"load","points":[{"a":true,"co":{"id":"GET /group/{group_id}","source":"openapi3","version":2},"g":{"params":[{"a":true,"k":"param","n":"id","or":"group_id","r":true,"t":"`$STRING`","index$":0}]},"k":"http","m":"GET","o":"/group/{group_id}","q":{"exist":["id"]},"r":{"param":{"group_id":"id"}},"rs":{"kind":"json","media":"application/json"},"s":[{"lit":"group"},{"var":"id"}],"t":{"req":"`reqdata`","res":"`body`"},"index$":0}],"key$":"load"}},"relations":{"ancestors":[]},"fact":{"desc":{"cell":"","code":"","codecell":"","flat":"","inline":"","label":"","link":"","raw":"","text":"","vendor":true}},"key$":"group","name__orig":"group","Name":"Group","name_":"group","name-":"group","NAME":"GROUP","index$":1}, {"active":true,"entity":"group","key$":"BasicGroupFlow","kind":"basic","name":"BasicGroupFlow","param":{},"step":[{"a":true,"d":{},"i":{},"m":{},"o":"list","s":[],"v":[{"apply":"ItemExists","def":{"ref":"group_ref01"}}],"index$":0},{"a":true,"d":{},"i":{"ref":"group_ref01","srcdatavar":"group_ref01_data","suffix":"_dt0"},"m":{"id":"group01"},"o":"load","s":[],"v":[{"apply":"TextFieldMark","def":{"mark":"Mark01-group_ref01"}}],"index$":1,"route":"GET /group/{group_id}","record":{}}]}, 'Group', {"GET /group":{"protocol":"http","parameters":[]},"GET /group/{group_id}":{"protocol":"http","parameters":[{"name":"group_id","in":"path","required":true,"schema":{"type":"string"},"index$":0}]}}, { strict: LIVE_STRICT, t })
+      return runLiveEntity(setup, JSON.parse("{\"active\":true,\"alias\":{\"field\":{}},\"fields\":{\"cas\":{\"a\":true,\"h\":\"Cas\",\"n\":\"cas\",\"r\":true,\"sh\":\"CAS group designation.\",\"t\":\"`$STRING`\"},\"id\":{\"a\":true,\"h\":\"Id\",\"n\":\"id\",\"r\":true,\"sh\":\"Group identifier, g1 to g18.\",\"t\":\"`$STRING`\"},\"name\":{\"a\":true,\"h\":\"Name\",\"n\":\"name\",\"r\":false,\"sh\":\"Trivial name, where one exists.\",\"t\":\"`$STRING`\"},\"number\":{\"a\":true,\"h\":\"Number\",\"n\":\"number\",\"r\":true,\"sh\":\"Group number, 1 to 18.\",\"t\":\"`$INTEGER`\"}},\"id\":{\"field\":\"id\",\"name\":\"id\"},\"name\":\"group\",\"op\":{\"list\":{\"input\":\"data\",\"name\":\"list\",\"points\":[{\"a\":true,\"co\":{\"id\":\"GET /group\",\"source\":\"openapi3\",\"version\":2},\"cr\":\"required\",\"g\":{},\"k\":\"http\",\"m\":\"GET\",\"o\":\"/group\",\"q\":{},\"r\":{},\"rs\":{\"kind\":\"json\",\"media\":\"application/json\"},\"s\":[{\"lit\":\"group\"}],\"t\":{\"req\":\"`reqdata`\",\"res\":\"`body`\"}}]},\"load\":{\"input\":\"data\",\"name\":\"load\",\"points\":[{\"a\":true,\"co\":{\"id\":\"GET /group/{group_id}\",\"source\":\"openapi3\",\"version\":2},\"cr\":\"required\",\"g\":{\"params\":[{\"a\":true,\"k\":\"param\",\"n\":\"id\",\"or\":\"group_id\",\"r\":true,\"t\":\"`$STRING`\"}]},\"k\":\"http\",\"m\":\"GET\",\"o\":\"/group/{group_id}\",\"q\":{\"exist\":[\"id\"]},\"r\":{\"param\":{\"group_id\":\"id\"}},\"rs\":{\"kind\":\"json\",\"media\":\"application/json\"},\"s\":[{\"lit\":\"group\"},{\"var\":\"id\"}],\"t\":{\"req\":\"`reqdata`\",\"res\":\"`body`\"}}]}},\"relations\":{\"ancestors\":[]},\"fact\":{\"desc\":{\"cell\":\"\",\"code\":\"\",\"codecell\":\"\",\"flat\":\"\",\"inline\":\"\",\"label\":\"\",\"link\":\"\",\"raw\":\"\",\"text\":\"\",\"vendor\":true}},\"name__orig\":\"group\",\"Name\":\"Group\",\"name_\":\"group\",\"name-\":\"group\",\"NAME\":\"GROUP\"}"), JSON.parse("{\"active\":true,\"entity\":\"group\",\"kind\":\"basic\",\"name\":\"BasicGroupFlow\",\"param\":{},\"step\":[{\"a\":true,\"d\":{},\"i\":{},\"m\":{},\"o\":\"list\",\"s\":[],\"v\":[{\"apply\":\"ItemExists\",\"def\":{\"ref\":\"group_ref01\"}}]},{\"a\":true,\"d\":{},\"i\":{\"ref\":\"group_ref01\",\"srcdatavar\":\"group_ref01_data\",\"suffix\":\"_dt0\"},\"m\":{\"id\":\"group01\"},\"o\":\"load\",\"s\":[],\"v\":[{\"apply\":\"TextFieldMark\",\"def\":{\"mark\":\"Mark01-group_ref01\"}}],\"route\":\"GET /group/{group_id}\",\"record\":{}}]}"), 'Group', JSON.parse("{\"GET /group\":{\"protocol\":\"http\",\"parameters\":[]},\"GET /group/{group_id}\":{\"protocol\":\"http\",\"parameters\":[{\"name\":\"group_id\",\"in\":\"path\",\"required\":true,\"schema\":{\"type\":\"string\"}}]}}"), { strict: LIVE_STRICT, t })
     }
     const client = setup.client
     const struct = setup.struct
@@ -134,6 +137,8 @@ describe('GroupEntity', async () => {
 
 
   })
+
+  // <[SLOT:file]>
 })
 
 
@@ -161,7 +166,7 @@ function basicSetup(extra?: any) {
 
   options.entity = entityData.existing
 
-  let client = ElementdemoSDK.test(options, extra)
+  let client = ElementdemoSDK.test(options, atPath(extra))
   const struct = client.utility().struct
   const merge = struct.merge
   const transform = struct.transform
@@ -194,15 +199,15 @@ function basicSetup(extra?: any) {
     if (!idmap || Array.isArray(idmap) || typeof idmap !== 'object') {
       throw new Error('Live ENTID must be a JSON object')
     }
-    client = new ElementdemoSDK(merge([
+    client = new ElementdemoSDK(atPath(merge([
       // FIRST, so the generated fields below win: sdk-test-control.json's
       // test.client.options adds to the live client, it does not redirect it.
       liveClientOptions(),
       {
-        apikey: env.ELEMENTDEMO_APIKEY,
-        server: {
+        ...credential(env.ELEMENTDEMO_APIKEY),
+        server: { variable: {
           account_id: env.ELEMENTDEMO_SERVER_ACCOUNT_ID,
-        },
+        } },
       },
       // 'extra || {}', not a bare 'extra': struct.merge returns UNDEFINED when the
       // last entry is undefined, and basicSetup is normally called with no
@@ -211,7 +216,7 @@ function basicSetup(extra?: any) {
       // while there was nothing in that object; not harmless now.
       extra || {},
       { system: { fetch: transport.fetch } }
-    ]))
+    ])))
   }
 
   const setup = {

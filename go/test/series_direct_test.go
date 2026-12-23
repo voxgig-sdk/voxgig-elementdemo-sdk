@@ -6,7 +6,6 @@ import (
 	"strings"
 	"testing"
 
-	sdk "github.com/voxgig-sdk/voxgig-elementdemo-sdk/go"
 	"github.com/voxgig-sdk/voxgig-elementdemo-sdk/go/core"
 )
 
@@ -63,6 +62,9 @@ func TestSeriesDirect(t *testing.T) {
 			}
 			if core.ToInt(result["status"]) != 200 {
 				t.Fatalf("expected status 200, got %v", result["status"])
+			}
+			if result["text"] != setup.body {
+				t.Fatalf("expected text to be the body sent, got %v", result["text"])
 			}
 		}
 
@@ -159,6 +161,9 @@ func TestSeriesDirect(t *testing.T) {
 			if result["data"] == nil {
 				t.Fatal("expected data to be non-nil")
 			}
+			if result["text"] != setup.body {
+				t.Fatalf("expected text to be the body sent, got %v", result["text"])
+			}
 		}
 
 		if !setup.live {
@@ -187,80 +192,12 @@ func TestSeriesDirect(t *testing.T) {
 
 }
 
-type seriesDirectSetupResult struct {
-	client *sdk.ElementdemoSDK
-	calls  *[]map[string]any
-	live   bool
-	idmap  map[string]any
-}
+type seriesDirectSetupResult = directTestSetup
 
 func seriesDirectSetup(mockres any) *seriesDirectSetupResult {
-	loadEnvLocal()
-
-	calls := &[]map[string]any{}
-
-	env := envOverride(map[string]any{
-		"ELEMENTDEMO_TEST_SERIES_ENTID": map[string]any{},
-		"ELEMENTDEMO_TEST_LIVE":    "FALSE",
-		"ELEMENTDEMO_APIKEY":       "",
-		"ELEMENTDEMO_SERVER_ACCOUNT_ID": "",
-	})
-
-	live := env["ELEMENTDEMO_TEST_LIVE"] == "TRUE"
-
-	if live {
-		// sdk-test-control.json's test.client.options seeds the live
-		// client; the generated fields below overwrite anything they name.
-		mergedOpts := map[string]any{}
-		for k, v := range liveClientOptions() {
-			mergedOpts[k] = v
-		}
-		for k, v := range map[string]any{
-			"apikey": env["ELEMENTDEMO_APIKEY"],
-		"server": map[string]any{
-			"account_id": env["ELEMENTDEMO_SERVER_ACCOUNT_ID"],
-		},
-		} {
-			mergedOpts[k] = v
-		}
-		client := newClient(mergedOpts)
-
-		idmap := map[string]any{}
-		if entidRaw, ok := env["ELEMENTDEMO_TEST_SERIES_ENTID"]; ok {
-			if entidStr, ok := entidRaw.(string); ok && strings.HasPrefix(entidStr, "{") {
-				json.Unmarshal([]byte(entidStr), &idmap)
-			} else if entidMap, ok := entidRaw.(map[string]any); ok {
-				idmap = entidMap
-			}
-		}
-
-		return &seriesDirectSetupResult{client: client, calls: calls, live: true, idmap: idmap}
-	}
-
-	mockFetch := func(url string, init map[string]any) (map[string]any, error) {
-		*calls = append(*calls, map[string]any{"url": url, "init": init})
-		return map[string]any{
-			"status":     200,
-			"statusText": "OK",
-			"headers":    map[string]any{},
-			"json": (func() any)(func() any {
-				if mockres != nil {
-					return mockres
-				}
-				return map[string]any{"id": "direct01"}
-			}),
-		}, nil
-	}
-
-	client := newClient(map[string]any{
-		"base": "http://localhost:8080",
-		"system": map[string]any{
-			"fetch": (func(string, map[string]any) (map[string]any, error))(mockFetch),
-		},
-	})
-
-	return &seriesDirectSetupResult{client: client, calls: calls, live: false, idmap: map[string]any{}}
+	return setupDirect("ELEMENTDEMO_TEST_SERIES_ENTID", nil, mockres)
 }
 
 var _ = os.Getenv
 var _ = json.Unmarshal
+var _ = strings.Contains

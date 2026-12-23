@@ -18,16 +18,28 @@ import static voxgig.elementdemosdk.sdktest.FeatureHarness.fhErrCode;
 import static voxgig.elementdemosdk.sdktest.FeatureHarness.fhMap;
 import static voxgig.elementdemosdk.sdktest.FeatureHarness.fhResponse;
 
+import java.lang.management.ManagementFactory;
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.ToLongFunction;
 import java.util.regex.Pattern;
 
+import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 
+import voxgig.elementdemosdk.core.Config;
 import voxgig.elementdemosdk.core.Context;
 import voxgig.elementdemosdk.core.Entity;
+import voxgig.elementdemosdk.core.Helpers;
 import voxgig.elementdemosdk.core.ElementdemoSDK;
 import voxgig.elementdemosdk.core.Response;
 import voxgig.elementdemosdk.core.Result;
@@ -35,6 +47,7 @@ import voxgig.elementdemosdk.core.SdkError;
 import voxgig.elementdemosdk.core.Spec;
 import voxgig.elementdemosdk.core.Utility;
 import voxgig.elementdemosdk.feature.BaseFeature;
+import voxgig.elementdemosdk.utility.Option;
 import voxgig.elementdemosdk.utility.struct.Struct;
 
 @SuppressWarnings({"unchecked"})
@@ -42,7 +55,7 @@ public class PipelineTest {
 
   // plClient builds a client + isolated utility for pipeline utility tests.
   static ElementdemoSDK plClient(Map<String, Object> sdkopts) {
-    return ElementdemoSDK.testSDK(null, sdkopts);
+    return ElementdemoSDK.testSDK(null, RunnerSupport.atPath(sdkopts));
   }
 
   static Context plCtx(ElementdemoSDK client, Utility utility, Map<String, Object> ctrl) {
@@ -58,27 +71,36 @@ public class PipelineTest {
 
   // --- feature order ------------------------------------------------------
 
-  // resolveOpts runs makeOptions over an options.feature value (map or list)
-  // and returns the derived options so __derived__.featureorder can be
-  // asserted.
-  static Map<String, Object> resolveOpts(Object feature) {
+  // The options makeOptions resolves, and the context whose table holds the
+  // order it derives.
+  record Resolved(Map<String, Object> opts, Context ctx) {
+  }
+
+  // resolveOpts runs makeOptions over an options.feature value (map or list).
+  // The config declares each feature named here: makeOptions refuses any other.
+  static Resolved resolveOpts(Object feature) {
     ElementdemoSDK client = plClient(null);
     Utility utility = client.getUtility();
     Map<String, Object> options = new LinkedHashMap<>();
     options.put("feature", feature);
     Map<String, Object> cfg = new LinkedHashMap<>();
     cfg.put("options", new LinkedHashMap<>());
+    Map<String, Object> generated = new LinkedHashMap<>();
+    for (String name : List.of("cache", "metrics", "retry", "test")) {
+      generated.put(name, new LinkedHashMap<>());
+    }
+    cfg.put("feature", generated);
     Map<String, Object> ctxmap = new LinkedHashMap<>();
     ctxmap.put("client", client);
     ctxmap.put("utility", utility);
-    ctxmap.put("options", options);
+    ctxmap.put("options", RunnerSupport.atPath(options));
     ctxmap.put("config", cfg);
     Context ctx = utility.makeContext.apply(ctxmap, client.getRootCtx());
-    return utility.makeOptions.apply(ctx);
+    return new Resolved(utility.makeOptions.apply(ctx), ctx);
   }
 
-  static String featureOrder(Map<String, Object> opts) {
-    Object raw = Struct.getpath(opts, List.of("__derived__", "featureorder"));
+  static String featureOrder(Resolved resolved) {
+    Object raw = Option.option(resolved.ctx(), Option.DERIVED.featureorder);
     List<String> names = new ArrayList<>();
     if (raw instanceof List) {
       for (Object o : (List<Object>) raw) {
@@ -111,13 +133,13 @@ public class PipelineTest {
     List<Object> feature = new ArrayList<>();
     feature.add(m1);
     feature.add(m2);
-    Map<String, Object> o = resolveOpts(feature);
+    Resolved o = resolveOpts(feature);
     assertEquals("metrics,test", featureOrder(o));
     // The list is normalized to a map for merge/init; opts are preserved.
     assertEquals(Boolean.TRUE,
-        Struct.getpath(o, List.of("feature", "metrics", "active")));
+        Struct.getpath(o.opts(), List.of("feature", "metrics", "active")));
     assertEquals(Boolean.TRUE,
-        Struct.getpath(o, List.of("feature", "test", "active")));
+        Struct.getpath(o.opts(), List.of("feature", "test", "active")));
   }
 
   @Test
@@ -323,6 +345,148 @@ public class PipelineTest {
     assertEquals(0, ((List<Object>) result.resdata).size());
   }
 
+  // --- listed records -------------------------------------------------------
+
+  // The first entity the client makes, whatever this API names it.
+  static Entity plAnEntity(ElementdemoSDK client) {
+    Method[] accessors = ElementdemoSDK.class.getMethods();
+    Arrays.sort(accessors, Comparator.comparing(Method::getName));
+    for (Method accessor : accessors) {
+      Class<?>[] args = accessor.getParameterTypes();
+      if (Modifier.isStatic(accessor.getModifiers()) || 1 != args.length || Map.class != args[0]
+          || !Entity.class.isAssignableFrom(accessor.getReturnType())) {
+        continue;
+      }
+      try {
+        if (accessor.invoke(client, new Object[] { null }) instanceof Entity ent) {
+          return ent;
+        }
+      }
+      catch (ReflectiveOperationException e) {
+        throw new RuntimeException(e);
+      }
+    }
+    return null;
+  }
+
+  // A hook that records each name it fires, in front of the utility's own.
+  static List<String> plRecording(Utility utility) {
+    List<String> fired = new ArrayList<>();
+    Utility.HookFn hook = utility.featureHook;
+    utility.featureHook = (ctx, name) -> {
+      fired.add(name);
+      hook.apply(ctx, name);
+    };
+    return fired;
+  }
+
+  // These records as a list operation's result, shaped by makeResult.
+  static List<Object> plListed(ElementdemoSDK client, Entity ent, List<Object> records) {
+    Utility utility = client.getRootCtx().utility;
+    Context ctx = utility.makeContext.apply(fhMap("opname", "list", "entity", ent),
+        client.getRootCtx());
+    ctx.spec = new Spec(stepSpecMap());
+    ctx.result = new Result(fhMap("resdata", records));
+    Object listed = utility.makeResult.apply(ctx).resdata;
+    return listed instanceof List ? (List<Object>) listed : new ArrayList<>();
+  }
+
+  // Whether an entity holds this utility, read off the entity.
+  static boolean plHolds(Object ent, Utility utility) {
+    for (Class<?> c = ent.getClass(); null != c; c = c.getSuperclass()) {
+      try {
+        Field held = c.getDeclaredField("utility");
+        held.setAccessible(true);
+        return utility == held.get(ent);
+      }
+      catch (NoSuchFieldException e) {
+        // Declared further up.
+      }
+      catch (IllegalAccessException e) {
+        throw new RuntimeException(e);
+      }
+    }
+    fail(ent.getClass().getName() + " holds no utility");
+    return false;
+  }
+
+  static List<Object> plItems() {
+    return new ArrayList<>(List.of(fhMap("id", "item0"), fhMap("id", "item1"), fhMap("id", "item2")));
+  }
+
+  @Test
+  public void listedRecordIsOneEntityOnTheClientUtilityWithEachHookOnce() {
+    ElementdemoSDK client = ElementdemoSDK.testSDK(null, null);
+    Entity ent = plAnEntity(client);
+    Assumptions.assumeTrue(null != ent, "this SDK has no entity");
+    Utility utility = client.getRootCtx().utility;
+    List<String> fired = plRecording(utility);
+    List<Object> listed = plListed(client, ent, plItems());
+    List<Integer> counts = new ArrayList<>();
+    for (String name : List.of("PostConstructEntity", "SetData", "GetData")) {
+      counts.add(Collections.frequency(fired, name));
+    }
+    assertEquals(List.of(3, 3, 3), counts,
+        "PostConstructEntity, SetData and GetData fired " + counts + " times for 3 records");
+    assertEquals(3, listed.size());
+    for (int i = 0; i < listed.size(); i++) {
+      assertTrue(plHolds(listed.get(i), utility),
+          "listed record " + i + " holds a utility of its own, not the client's");
+      assertEquals(Struct.jsonify(plItems().get(i)), Struct.jsonify(((Entity) listed.get(i)).data()));
+    }
+  }
+
+  @Test
+  public void entitySeesAUtilityMemberTheClientSetsAfterTheEntityWasMade() {
+    ElementdemoSDK client = ElementdemoSDK.testSDK(null, null);
+    Entity ent = plAnEntity(client);
+    Assumptions.assumeTrue(null != ent, "this SDK has no entity");
+    List<String> fired = plRecording(client.getRootCtx().utility);
+    ent.data(fhMap("id", "item0"));
+    assertEquals(List.of("SetData", "GetData"), fired,
+        "expected SetData and GetData through the client's hook, got " + fired);
+  }
+
+  // Counted against a base lacking one of the two, in rounds that alternate,
+  // so that only what differs between the bases is compared, however far
+  // the JIT has compiled the context.
+  @Test
+  public void contextMakesNoControlOrMetaItTakesFromItsBase() {
+    Assumptions.assumeTrue(ManagementFactory.getThreadMXBean() instanceof com.sun.management.ThreadMXBean,
+        "this JVM counts no allocation per thread");
+    com.sun.management.ThreadMXBean counter =
+        (com.sun.management.ThreadMXBean) ManagementFactory.getThreadMXBean();
+    Assumptions.assumeTrue(counter.isThreadAllocatedMemoryEnabled(),
+        "this JVM counts no allocation per thread");
+    ElementdemoSDK client = ElementdemoSDK.testSDK(null, null);
+    Entity ent = plAnEntity(client);
+    Assumptions.assumeTrue(null != ent, "this SDK has no entity");
+    Utility utility = client.getRootCtx().utility;
+    Map<String, Object> ctxmap = fhMap("entity", ent);
+    ToLongFunction<Context> made = (base) -> {
+      long before = counter.getCurrentThreadAllocatedBytes();
+      for (int i = 0; i < 100; i++) {
+        utility.makeContext.apply(ctxmap, base);
+      }
+      return counter.getCurrentThreadAllocatedBytes() - before;
+    };
+    Context base = utility.makeContext.apply(new LinkedHashMap<>(), client.getRootCtx());
+    Context noctrl = utility.makeContext.apply(new LinkedHashMap<>(), client.getRootCtx());
+    noctrl.ctrl = null;
+    Context nometa = utility.makeContext.apply(new LinkedHashMap<>(), client.getRootCtx());
+    nometa.meta = null;
+    long taken = Long.MAX_VALUE;
+    long ctrl = Long.MAX_VALUE;
+    long meta = Long.MAX_VALUE;
+    for (int round = 0; round < 5; round++) {
+      taken = Math.min(taken, made.applyAsLong(base));
+      ctrl = Math.min(ctrl, made.applyAsLong(noctrl));
+      meta = Math.min(meta, made.applyAsLong(nometa));
+    }
+    assertTrue(taken < ctrl && taken < meta, "a context taking its base's control and meta allocated "
+        + taken + " bytes, one making its control " + ctrl + ", one making its meta " + meta);
+  }
+
   // --- makeRequest ----------------------------------------------------------
 
   static Spec reqSpec() {
@@ -395,6 +559,35 @@ public class PipelineTest {
     ctx.spec = reqSpec();
     utility.makeRequest.apply(ctx);
     assertNotNull(ctx.ctrl.explain.get("fetchdef"), "expected explain.fetchdef recorded");
+  }
+
+  @Test
+  public void done_cleanedExplainKeepsTheBodySizeNeverASensitiveField() {
+    String field = "CANARY-PW-j4k8m2n6p0";
+    ElementdemoSDK client = plClient(null);
+    Utility utility = client.getUtility();
+    Object[] sent = new Object[1];
+    utility.fetcher = (ctx, url, fetchdef) -> {
+      sent[0] = fetchdef.get("body");
+      return fhResponse(200, null, null);
+    };
+
+    Context ctx = plCtx(client, utility, fhMap("explain", new LinkedHashMap<>()));
+    ctx.spec = reqSpec();
+    ctx.spec.method = "POST";
+    ctx.spec.body = fhMap("password", field, "title", "t");
+    utility.makeRequest.apply(ctx);
+    ctx.ctrl.explain.put("spec", ctx.spec);
+    ctx.result.ok = true;
+    utility.done.apply(ctx);
+    assertTrue(sent[0] instanceof String && ((String) sent[0]).contains(field),
+        "the transport was not handed the field: " + sent[0]);
+    assertFalse(String.valueOf(ctx.ctrl.explain).contains(field),
+        "the explain record carries the field: " + ctx.ctrl.explain);
+    Map<?, ?> fetchdef = (Map<?, ?>) ctx.ctrl.explain.get("fetchdef");
+    assertFalse(fetchdef.containsKey("body"), "the explain record keeps the body");
+    assertEquals(((String) sent[0]).length(), fetchdef.get("bodySize"));
+    assertEquals("POST", fetchdef.get("method"));
   }
 
   // --- done / makeError -------------------------------------------------------
@@ -554,12 +747,16 @@ public class PipelineTest {
     return "query".equals(where) ? spec.query : spec.headers;
   }
 
-  // `basic: false` is explicit: an HTTP Basic API's generated config carries
-  // `auth.basic: true`, testSDK merges it in, and the branch it selects needs
-  // a secret as well. With none supplied that branch deliberately writes
-  // nothing, which the probe below would read as a public API.
+  // The options auth block every case passes.
   static Map<String, Object> authBlock(String prefix) {
-    return fhMap("prefix", prefix, "basic", Boolean.FALSE);
+    return fhMap("prefix", prefix);
+  }
+
+  // A credential, the first scheme's slots set in order, beside other options.
+  static Map<String, Object> authWith(List<Object> values, Map<String, Object> more) {
+    Map<String, Object> opts = RunnerSupport.credential(values.toArray());
+    opts.putAll(more);
+    return opts;
   }
 
   // Run prepareAuth with both containers present and see which one the
@@ -567,7 +764,11 @@ public class PipelineTest {
   // places no credential at all - a public API - which is a legitimate
   // shape, and the tests below assert exactly that instead.
   static AuthCred authProbe(Map<String, Object> sdkopts) {
-    ElementdemoSDK client = plClient(sdkopts);
+    return authFound(plClient(sdkopts));
+  }
+
+  // Where a client's own prepareAuth places its credential on a blank spec.
+  static AuthCred authFound(ElementdemoSDK client) {
     Utility utility = client.getUtility();
     Context ctx = plCtx(client, utility, null);
     ctx.spec = authSpec();
@@ -588,25 +789,53 @@ public class PipelineTest {
     return null;
   }
 
-  static AuthCred authCredential() {
-    return authProbe(fhMap("apikey", "K", "auth", authBlock("Bearer")));
+  // A client that signs leaves the credential to the hmac feature, so these
+  // cases run on the scheme keyed pins, and skip where the API declares none.
+  static Map<String, Object> authKeyed(Map<String, Object> sdkopts) {
+    Map<String, Object> pinned = RunnerSupport.keyed(sdkopts);
+    Assumptions.assumeTrue(null != pinned, RunnerSupport.UNKEYED);
+    return pinned;
   }
 
-  // Every credential this SDK could possibly place: both credentials and
-  // Basic switched on, so whichever branch the API has, something lands
-  // unless the API is public.
+  static AuthCred authCredential() {
+    return authProbe(authKeyed(authWith(List.of("K"), fhMap("auth", authBlock("Bearer")))));
+  }
+
+  // Every credential this SDK could place: each slot its scheme binds set, so
+  // something lands unless the API is public.
   static AuthCred authAnyCredential() {
-    return authProbe(fhMap(
-        "apikey", "K",
-        "secret", "S",
-        "auth", fhMap("prefix", "Bearer", "basic", Boolean.TRUE)));
+    return authProbe(authKeyed(authWith(List.of("K", "S"), fhMap("auth", authBlock("Bearer")))));
+  }
+
+  // The scheme the cases run on decides what goes out: a key or a token as it
+  // is, HTTP Basic the user and password joined and base64-encoded (RFC 7617).
+  static boolean authBasic() {
+    Map<String, Object> chosen = RunnerSupport.schemeOf(
+        authKeyed(authWith(List.of("K"), fhMap("auth", authBlock("Bearer")))));
+    return null != chosen && "basic".equals(chosen.get("kind"));
+  }
+
+  // A primary scheme that is static and signs nothing places its credential.
+  static boolean authStatic() {
+    Object first = Config.sharedConfig().get("schemes");
+    return first instanceof List && !((List<Object>) first).isEmpty()
+        && RunnerSupport.PLACING.contains(
+            Helpers.toMapAny(((List<Object>) first).get(0)).get("kind"));
+  }
+
+  static String b64(String text) {
+    return java.util.Base64.getEncoder().encodeToString(text.getBytes(StandardCharsets.UTF_8));
+  }
+
+  static String authSent(String key) {
+    return authBasic() ? b64(key + ":") : key;
   }
 
   // Runs prepareAuth over a fresh spec, seeding the credential slot first
   // when seed is non-null, and reports what is left there.
   static Object[] authPlaced(Map<String, Object> sdkopts, Object seed) {
     AuthCred cred = authCredential();
-    ElementdemoSDK client = plClient(sdkopts);
+    ElementdemoSDK client = plClient(authKeyed(sdkopts));
     Utility utility = client.getUtility();
     Context ctx = plCtx(client, utility, null);
     ctx.spec = authSpec();
@@ -626,7 +855,7 @@ public class PipelineTest {
 
   @Test
   public void prepareAuth_guardsMissingSpec() {
-    ElementdemoSDK client = plClient(fhMap("apikey", "K"));
+    ElementdemoSDK client = plClient(RunnerSupport.credential("K"));
     Utility utility = client.getUtility();
     Context ctx = plCtx(client, utility, null);
     ctx.spec = null;
@@ -637,19 +866,20 @@ public class PipelineTest {
   // probe misses: every one of them takes the public-API path instead.
   @Test
   public void prepareAuth_probeFindsTheCredentialThisSdkPlaces() {
-    assertEquals(null == authCredential(), null == authAnyCredential(),
+    AuthCred cred = authCredential();
+    assertEquals(null == cred, null == authAnyCredential(),
         "the probe missed a credential this SDK places, so every case "
         + "takes the public-API path");
+    assertFalse(authStatic() && null == cred,
+        "the probe found no credential, though the primary scheme places one");
   }
 
   @Test
-  public void prepareAuth_placedWhereThisApiPutsIt() {
+  public void prepareAuth_credentialPlacedWhereThisApiPutsIt() {
     AuthCred cred = authCredential();
     if (cred == null) {
       // A public API places nothing, and that is the whole assertion.
-      Object[] got = authPlaced(fhMap(
-          "apikey", "K",
-          "auth", authBlock("Bearer")), null);
+      Object[] got = authPlaced(authWith(List.of("K"), fhMap("auth", authBlock("Bearer"))), null);
       assertFalse((Boolean) got[1], "expected no credential placed at all");
       return;
     }
@@ -664,51 +894,110 @@ public class PipelineTest {
     }
     // A header credential is prefix-joined; a query credential is the raw
     // key, because a query parameter has nowhere to put a scheme name.
-    assertEquals("query".equals(cred.where()) ? "K" : "Bearer K", cred.value());
+    assertEquals("query".equals(cred.where()) ? "K" : "Bearer " + authSent("K"), cred.value());
   }
 
   @Test
-  public void prepareAuth_rawApikeyEmptyPrefixAsIs() {
-    Object[] got = authPlaced(fhMap(
-        "apikey", "K",
-        "auth", authBlock("")), null);
+  public void prepareAuth_rawCredentialEmptyPrefixAsIs() {
+    Object[] got = authPlaced(authWith(List.of("K"), fhMap("auth", authBlock(""))), null);
     AuthCred cred = authCredential();
     if (cred == null) {
       assertFalse((Boolean) got[1], "expected no credential placed at all");
       return;
     }
-    assertEquals(cred.pair() + "K", got[0]);
+    assertEquals(cred.pair() + authSent("K"), got[0]);
   }
 
   @Test
-  public void prepareAuth_emptyApikeyDropsCredential() {
-    Object[] got = authPlaced(fhMap(
-        "apikey", "",
-        "auth", authBlock("Bearer")), "stale");
+  public void prepareAuth_emptyCredentialDropsIt() {
+    Object[] got = authPlaced(authWith(List.of(""), fhMap("auth", authBlock("Bearer"))), "stale");
     assertFalse((Boolean) got[1], "expected the credential dropped");
   }
 
   @Test
-  public void prepareAuth_missingApikeyDropsCredential() {
+  public void prepareAuth_authSwitchedOffDropsTheCredential() {
+    Object[] got = authPlaced(authWith(List.of("K"), fhMap("auth", fhMap("active", false))), "stale");
+    assertFalse((Boolean) got[1], "expected the credential dropped");
+  }
+
+  @Test
+  public void prepareAuth_missingCredentialOptionDropsTheCredential() {
     Map<String, Object> sdkopts = fhMap("auth", authBlock("Bearer"));
-    Object apikey = plClient(sdkopts).optionsMap().get("apikey");
-    if (apikey instanceof String && !"".equals(apikey)) {
-      // SDK options carry a configured apikey; case not reproducible here.
-      return;
+    Map<String, Object> options = RunnerSupport.atHome(plClient(authKeyed(sdkopts)).options());
+    for (String id : RunnerSupport.slotIds(RunnerSupport.schemeOf(null))) {
+      Object value = RunnerSupport.walk(options, id);
+      Assumptions.assumeFalse(value instanceof String && !"".equals(value),
+          "SDK options carry a configured credential; case not reproducible here");
     }
     Object[] got = authPlaced(sdkopts, "stale");
     assertFalse((Boolean) got[1], "expected the credential dropped");
   }
 
+  // HTTP Basic joins the user with a password, which may be empty (RFC 7617):
+  // Lob documents its key as the user with a blank password.
   @Test
-  public void prepareAuth_publicApiNoAuthBlockDropsCredential() {
-    Map<String, Object> sdkopts = fhMap("apikey", "K");
-    if (plClient(sdkopts).optionsMap().get("auth") != null) {
-      // Option validation supplies an auth shape for this SDK, so a truly
-      // auth-less client cannot be constructed here.
-      return;
+  public void prepareAuth_httpBasicSendsTheUserWithABlankPassword() {
+    AuthCred cred = authCredential();
+    assertFalse(authBasic() && null == cred,
+        "the probe found no credential where the scheme is HTTP Basic");
+    Assumptions.assumeTrue(authBasic() && "headers".equals(cred.where())
+        && "".equals(cred.pair()), "the scheme these cases run on is not HTTP Basic in a header");
+    Map<String, Object> auth = fhMap("auth", authBlock("Basic"));
+    List<Object[]> cases = new ArrayList<>();
+    cases.add(new Object[] {List.of("K", "S"), "Basic " + b64("K:S")});
+    cases.add(new Object[] {List.of("K"), "Basic " + b64("K:")});
+    cases.add(new Object[] {List.of("K", ""), "Basic " + b64("K:")});
+    for (Object[] c : cases) {
+      assertEquals(c[1], authPlaced(authWith((List<Object>) c[0], auth), null)[0],
+          String.valueOf(c[0]));
     }
-    Object[] got = authPlaced(sdkopts, "stale");
-    assertFalse((Boolean) got[1], "expected the credential dropped");
+    assertFalse((Boolean) authPlaced(authWith(List.of("", "S"), auth), "stale")[1],
+        "a blank user should drop the credential");
+  }
+
+  // --- makePoint: allow.op ---------------------------------------------------
+
+  static Object plPoint(String allow, Map<String, Object> reqmatch,
+      List<Object> points) {
+    ElementdemoSDK client = plClient(null);
+    Utility utility = client.getUtility();
+    Context ctx = plCtx(client, utility, null);
+    ctx.op = new voxgig.elementdemosdk.core.Operation(fhMap(
+        "name", "load", "entity", "episode", "input", "match", "points", points));
+    // Options of its own, read as given: a context with no table.
+    ctx.optable = null;
+    ctx.options = RunnerSupport.atPath(fhMap("allow", fhMap("op", List.of(allow))));
+    ctx.reqmatch = reqmatch;
+    ctx.match = new LinkedHashMap<>();
+    try {
+      return utility.makePoint.apply(ctx);
+    }
+    catch (SdkError e) {
+      return e.code;
+    }
+  }
+
+  @Test
+  public void makePoint_allowListEntryMayNameAnAction() {
+    Map<String, Object> plain = fhMap("method", "GET",
+        "parts", List.of("episode", "{id}"),
+        "select", fhMap("exist", List.of("id")));
+    Map<String, Object> audio = fhMap("method", "GET",
+        "parts", List.of("episode", "{id}", "audio"),
+        "select", fhMap("exist", List.of("id"), "$action", "audio"));
+    List<Object> points = new ArrayList<>();
+    points.add(plain);
+    points.add(audio);
+    Map<String, Object> record = fhMap("id", "e1");
+    Map<String, Object> action = fhMap("$action", "audio", "id", "e1");
+
+    assertTrue(audio == plPoint("episode.load:audio", action, points));
+    assertEquals("point_op_allow", plPoint("episode.load:audio", record, points));
+    assertTrue(audio == plPoint("Episode.Load:AUDIO", action, points));
+    assertEquals("point_op_allow", plPoint("episode.load:video", action, points));
+    assertTrue(audio == plPoint("episode.load", action, points));
+    assertTrue(audio == plPoint("load", action, points));
+    assertTrue(plain == plPoint("load", record, points));
+    assertEquals("point_op_allow", plPoint("list", record, points));
   }
 }

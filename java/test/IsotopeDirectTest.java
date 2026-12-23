@@ -17,6 +17,7 @@ import org.junit.jupiter.api.Test;
 import voxgig.elementdemosdk.core.Helpers;
 import voxgig.elementdemosdk.core.ElementdemoSDK;
 import voxgig.elementdemosdk.utility.Json;
+import voxgig.elementdemosdk.utility.struct.Struct;
 
 @SuppressWarnings({"unchecked", "unused"})
 public class IsotopeDirectTest {
@@ -95,6 +96,7 @@ public class IsotopeDirectTest {
       assertTrue(result.get("data") instanceof List,
           "expected data to be an array, got " + result.get("data"));
       assertEquals(2, ((List<Object>) result.get("data")).size(), "expected 2 items");
+      assertEquals(setup.body, result.get("text"), "expected text to be the body sent");
 
       assertEquals(1, setup.calls.size(), "expected 1 call");
       Map<String, Object> call = setup.calls.get(0);
@@ -183,6 +185,7 @@ public class IsotopeDirectTest {
       if (dataMap != null) {
         assertEquals("direct01", dataMap.get("id"), "expected data.id to be direct01");
       }
+      assertEquals(setup.body, result.get("text"), "expected text to be the body sent");
 
       assertEquals(1, setup.calls.size(), "expected 1 call");
       Map<String, Object> call = setup.calls.get(0);
@@ -203,6 +206,7 @@ public class IsotopeDirectTest {
     List<Map<String, Object>> calls;
     boolean live;
     Map<String, Object> idmap;
+    String body;
   }
 
   static DirectSetup directSetup(Object mockres) {
@@ -227,11 +231,11 @@ public class IsotopeDirectTest {
       // client; the generated fields below overwrite anything they name.
       Map<String, Object> mergedOpts =
           new LinkedHashMap<>(RunnerSupport.liveClientOptions());
-      mergedOpts.put("apikey", env.get("ELEMENTDEMO_APIKEY"));
+      mergedOpts.putAll(RunnerSupport.credential(env.get("ELEMENTDEMO_APIKEY")));
       Map<String, Object> serveropt = new LinkedHashMap<>();
       serveropt.put("account_id", env.get("ELEMENTDEMO_SERVER_ACCOUNT_ID"));
-      mergedOpts.put("server", serveropt);
-      setup.client = new ElementdemoSDK(mergedOpts);
+      mergedOpts.put("server", jm("variable", serveropt));
+      setup.client = new ElementdemoSDK(RunnerSupport.atPath(mergedOpts));
       setup.live = true;
 
       Map<String, Object> idmap = new LinkedHashMap<>();
@@ -250,6 +254,7 @@ public class IsotopeDirectTest {
     }
 
     final Object mockdata = mockres != null ? mockres : jm("id", "direct01");
+    final String body = Struct.jsonify(mockdata);
     BiFunction<String, Map<String, Object>, Map<String, Object>> mockFetch =
         (url, init) -> {
           calls.add(jm("url", url, "init", init));
@@ -257,14 +262,17 @@ public class IsotopeDirectTest {
               "status", 200,
               "statusText", "OK",
               "headers", new LinkedHashMap<>(),
-              "json", (Supplier<Object>) () -> mockdata);
+              "json", (Supplier<Object>) () -> mockdata,
+              "body", body);
         };
 
-    setup.client = new ElementdemoSDK(jm(
+    setup.client = new ElementdemoSDK(RunnerSupport.atPath(jm(
+        "auth", jm("active", false),
         "base", "http://localhost:8080",
-        "system", jm("fetch", mockFetch)));
+        "system", jm("fetch", mockFetch))));
     setup.live = false;
     setup.idmap = new LinkedHashMap<>();
+    setup.body = body;
     return setup;
   }
 }

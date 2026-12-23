@@ -15,6 +15,7 @@ in the model). It only runs when explicitly enabled (e.g. the `test` feature is 
 ## Hooks it fires
 
 - `PreDone`
+- `PrePoint`
 - `PreRequest`
 - `PreResponse`
 - `PreUnexpected`

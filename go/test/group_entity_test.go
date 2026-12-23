@@ -1,13 +1,8 @@
 package sdktest
 
 import (
-	"encoding/json"
-	"os"
-	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
-	"time"
 
 	sdk "github.com/voxgig-sdk/voxgig-elementdemo-sdk/go"
 	"github.com/voxgig-sdk/voxgig-elementdemo-sdk/go/core"
@@ -78,9 +73,9 @@ func TestGroupEntity(t *testing.T) {
 			_, hasStreaming = fm["streaming"]
 		}
 		if hasStreaming {
-			streamSdk := sdk.TestSDK(seed, map[string]any{
+			streamSdk := sdk.TestSDK(seed, atPath(map[string]any{
 				"feature": map[string]any{"streaming": map[string]any{"active": true}},
-			})
+			}))
 			var got []any
 			for si := range streamSdk.Group(nil).Stream("list", nil, nil) {
 				if si.Err != nil {
@@ -118,9 +113,9 @@ func TestGroupEntity(t *testing.T) {
 		}
 
 		if fhHasFeature("rbac") {
-			denied := sdk.TestSDK(nil, map[string]any{
+			denied := sdk.TestSDK(nil, atPath(map[string]any{
 				"feature": map[string]any{"rbac": map[string]any{"active": true, "deny": true}},
-			})
+			}))
 			var denyerr error
 			for si := range denied.Group(nil).Stream("list", nil, nil) {
 				if si.Err != nil {
@@ -149,9 +144,15 @@ func TestGroupEntity(t *testing.T) {
 	t.Run("unexpected", func(t *testing.T) {
 		hook := &groupFailHook{
 			BaseFeature: sdk.BaseFeature{Version: "0.0.1", Name: "failhook", Active: true}}
-		client := sdk.TestSDK(nil, map[string]any{"extend": []any{hook}})
+		client, err := extendedClient(map[string]any{
+			"feature": map[string]any{"test": map[string]any{"active": true}},
+			"extend":  []any{hook},
+		})
+		if nil != err {
+			t.Fatal(err)
+		}
 
-		_, err := client.Group(nil).List(nil, nil)
+		_, err = client.Group(nil).List(nil, nil)
 		if nil == err || !strings.Contains(err.Error(), "hook failed") {
 			t.Fatalf("expected the hook's failure, got %v", err)
 		}
@@ -172,12 +173,17 @@ func TestGroupEntity(t *testing.T) {
 		if !fhHasFeature("validate") {
 			t.Skip("feature not present in this SDK: validate")
 		}
-		client := sdk.TestSDK(nil, map[string]any{
-			"feature": map[string]any{"validate": map[string]any{"active": true}},
-		})
+		called := 0
+		sink := func(map[string]any) { called++; panic("sink failure") }
+		client := sdk.TestSDK(nil, atPath(map[string]any{
+			"feature": map[string]any{"validate": map[string]any{"active": true, "sink": sink}},
+		}))
 		_, err := client.Group(nil).List(map[string]any{"cas": 1}, nil)
 		if sdkerr, ok := err.(*core.ElementdemoError); !ok || "validate_failed" != sdkerr.Code {
 			t.Fatalf("expected validate_failed, got %v", err)
+		}
+		if 1 != called {
+			t.Fatalf("expected the sink once, got %d call(s)", called)
 		}
 	})
 
@@ -262,91 +268,10 @@ func TestGroupEntity(t *testing.T) {
 }
 
 func groupBasicSetup(extra map[string]any) *entityTestSetup {
-	loadEnvLocal()
-
-	_, filename, _, _ := runtime.Caller(0)
-	dir := filepath.Dir(filename)
-
-	entityDataFile := filepath.Join(dir, "..", "..", ".sdk", "test", "entity", "group", "GroupTestData.json")
-
-	entityDataSource, err := os.ReadFile(entityDataFile)
-	if err != nil {
-		panic("failed to read group test data: " + err.Error())
-	}
-
-	var entityData map[string]any
-	if err := json.Unmarshal(entityDataSource, &entityData); err != nil {
-		panic("failed to parse group test data: " + err.Error())
-	}
-
-	options := map[string]any{}
-	options["entity"] = entityData["existing"]
-
-	client := sdk.TestSDK(options, extra)
-
-	// Generate idmap via transform, matching TS pattern.
-	idmap, _ := vs.Transform(
-		[]any{"group01", "group02", "group03"},
-		map[string]any{
-			"`$PACK`": []any{"", map[string]any{
-				"`$KEY`": "`$COPY`",
-				"`$VAL`": []any{"`$FORMAT`", "upper", "`$COPY`"},
-			}},
-		},
-	)
-
-	// Whether *_ENTID supplied the idmap, read before envOverride consumes it:
-	// without it, the ids a live flow binds are the fixture's synthetic ones.
-	entidEnvRaw := os.Getenv("ELEMENTDEMO_TEST_GROUP_ENTID")
-	idmapOverridden := entidEnvRaw != "" && strings.HasPrefix(strings.TrimSpace(entidEnvRaw), "{")
-
-	env := envOverride(map[string]any{
-		"ELEMENTDEMO_TEST_GROUP_ENTID": idmap,
-		"ELEMENTDEMO_TEST_LIVE":      "FALSE",
-		"ELEMENTDEMO_TEST_EXPLAIN":   "FALSE",
-		"ELEMENTDEMO_APIKEY":         "",
-		"ELEMENTDEMO_SERVER_ACCOUNT_ID": "",
-	})
-
-	idmapResolved := core.ToMapAny(env["ELEMENTDEMO_TEST_GROUP_ENTID"])
-	if idmapResolved == nil {
-		idmapResolved = core.ToMapAny(idmap)
-	}
-
-	if env["ELEMENTDEMO_TEST_LIVE"] == "TRUE" {
-		// An empty map, not a nil one: Merge returns nil when its last entry
-		// is nil, and BasicSetup is normally called with no extras - so a
-		// bare nil silently discarded the apikey and server values below.
-		extraOpts := extra
-		if extraOpts == nil {
-			extraOpts = map[string]any{}
-		}
-
-		mergedOpts := vs.Merge([]any{
-			// liveClientOptions() FIRST, so the generated fields below win:
-			// sdk-test-control.json's test.client.options adds to the live
-			// client, it does not redirect it.
-			liveClientOptions(),
-			map[string]any{
-				"apikey": env["ELEMENTDEMO_APIKEY"],
-				"server": map[string]any{
-					"account_id": env["ELEMENTDEMO_SERVER_ACCOUNT_ID"],
-				},
-			},
-			extraOpts,
-		})
-		client = newClient(core.ToMapAny(mergedOpts))
-	}
-
-	live := env["ELEMENTDEMO_TEST_LIVE"] == "TRUE"
-	return &entityTestSetup{
-		client:        client,
-		data:          entityData,
-		idmap:         idmapResolved,
-		env:           env,
-		explain:       env["ELEMENTDEMO_TEST_EXPLAIN"] == "TRUE",
-		live:          live,
-		syntheticOnly: live && !idmapOverridden,
-		now:           time.Now().UnixMilli(),
-	}
+	return setupEntity(entitySetupSpec{
+		name:    "group",
+		data:    "GroupTestData.json",
+		entid:   "ELEMENTDEMO_TEST_GROUP_ENTID",
+		idnames: []any{"group01", "group02", "group03"},
+	}, extra)
 }

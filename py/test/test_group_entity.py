@@ -72,7 +72,7 @@ class TestGroupEntity:
         cfg = shared_config()
         if isinstance(cfg.get("feature"), dict) and "streaming" in cfg["feature"]:
             sdk = ElementdemoSDK.test(
-                seed, {"feature": {"streaming": {"active": True}}})
+                seed, runner.at_path({"feature": {"streaming": {"active": True}}}))
             got = []
             for item in sdk.Group(None).stream("list", None, None):
                 if isinstance(item, list):
@@ -91,7 +91,7 @@ class TestGroupEntity:
 
         if "rbac" in (shared_config().get("feature") or {}):
             denied = ElementdemoSDK.test(
-                None, {"feature": {"rbac": {"active": True, "deny": True}}})
+                None, runner.at_path({"feature": {"rbac": {"active": True, "deny": True}}}))
             with pytest.raises(Exception) as err:
                 list(denied.Group(None).stream("list", None, None))
             assert "rbac_denied" == getattr(err.value, "code", None)
@@ -105,7 +105,7 @@ class TestGroupEntity:
 
     def test_should_fire_pre_unexpected(self):
         hook = _FailHook()
-        client = ElementdemoSDK({"feature": {"test": {"active": True}}, "extend": [hook]})
+        client = runner.extended_client({"feature": {"test": {"active": True}}, "extend": [hook]})
         with pytest.raises(Exception, match="hook failed"):
             client.Group(None).list(None, None)
         assert 0 < hook.unexpected
@@ -128,7 +128,7 @@ class TestGroupEntity:
         if "validate" not in (shared_config().get("feature") or {}):
             pytest.skip("feature not present in this SDK: validate")
         client = ElementdemoSDK.test(
-            None, {"feature": {"validate": {"active": True}}})
+            None, runner.at_path({"feature": {"validate": {"active": True}}}))
         with pytest.raises(Exception) as err:
             client.Group(None).list({"cas": 1}, None)
         assert "validate_failed" == getattr(err.value, "code", None)
@@ -193,7 +193,7 @@ def _group_basic_setup(extra):
     options = {}
     options["entity"] = entity_data.get("existing")
 
-    client = ElementdemoSDK.test(options, extra)
+    client = ElementdemoSDK.test(options, runner.at_path(extra))
 
     # Generate idmap via transform.
     idmap = vs.transform(
@@ -232,14 +232,14 @@ def _group_basic_setup(extra):
             # redirect it.
             runner.live_client_options(),
             {
-                "apikey": env.get("ELEMENTDEMO_APIKEY"),
-                "server": {
+                **runner.credential(env.get("ELEMENTDEMO_APIKEY")),
+                "server": {"variable": {
                     "account_id": env.get("ELEMENTDEMO_SERVER_ACCOUNT_ID"),
-                },
+                }},
             },
             extra or {},
         ])
-        client = ElementdemoSDK(helpers.to_map(merged_opts))
+        client = ElementdemoSDK(runner.at_path(helpers.to_map(merged_opts)))
 
     _live = env.get("ELEMENTDEMO_TEST_LIVE") == "TRUE"
     return {

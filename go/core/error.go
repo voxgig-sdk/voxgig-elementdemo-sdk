@@ -14,6 +14,12 @@ type ElementdemoError struct {
 	Spec   any
 	// The HTTP status, -1 when there was no response.
 	Status int
+	// A file transfer's limit that expired: `{ kind, ms }`.
+	Timeout map[string]any `json:"-"`
+	// What failed before this error stood in for it, such as the error the
+	// caller's own fetcher returned, raw; never serialised.
+	Cause  error          `json:"-"`
+	Resume map[string]any `json:",omitempty"`
 }
 
 func NewElementdemoError(code string, msg string, ctx *Context) *ElementdemoError {
@@ -33,6 +39,10 @@ func (e *ElementdemoError) NotFound() bool {
 
 func (e *ElementdemoError) Error() string {
 	return e.Msg
+}
+
+func (e *ElementdemoError) Unwrap() error {
+	return e.Cause
 }
 
 // What makeError attached is already cleaned; the context is not part of

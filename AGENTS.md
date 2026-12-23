@@ -37,7 +37,7 @@ hand; fix the model, a template, or a component and regenerate.
 
 ```bash
 cd .sdk
-npm run add-target <lang>     # scaffold a language target (ts js go py php rb lua ...)
+npm run add-target <lang>     # scaffold a language target (e.g. ts, py, go)
 npm run add-feature <name>    # scaffold a feature (e.g. log, test)
 npm run build                 # compile .sdk/src/cmp -> .sdk/dist
 npm run generate              # emit/refresh the SDK into ../<lang>
@@ -147,7 +147,7 @@ syntax) with unification semantics:
 | `name: key()` | Bind a field to its map key (so `feature: log: {}` gets `name: 'log'`). |
 | `$$path$$` | Interpolate a model value into a string — e.g. the SDK `name`. |
 | `@"./file.aontu"` | Include another fragment (how the index files work). The `./` is required on a local path. |
-| `x: .y` | Reference another path's value (e.g. `deps: ts: .js`). |
+| `x: .y` | Reference another path's value (e.g. `b: .a` gives `b` the value of its sibling `a`). |
 
 For example, the schema for every feature entry:
 

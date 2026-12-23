@@ -1,21 +1,47 @@
 # Elementdemo SDK utility: make_options
 
 from __future__ import annotations
+import re
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, Any
 from elementdemo_sdk.utility.voxgig_struct import voxgig_struct as vs
 from elementdemo_sdk.schema import OPTSPEC
 from elementdemo_sdk.utility.clean import (
-    clean_util, clean_add_util, clean_add_sensitive, make_clean_config, split_values)
+    clean_util, clean_add_util, clean_add_sensitive, clean_defaults, clean_values, make_clean_config)
+from elementdemo_sdk.utility.option import (
+    OPTION, allow_set, feature_path, is_map, kind_of, make_option_table, present, refused_option,
+    secrets_active as secrets_place)
+
+if TYPE_CHECKING:
+    from elementdemo_sdk.core.context import ElementdemoContext
 
 
-# A context carrying only the derived clean block, for the registry that
-# exists before the real options do.
+# The auth options a scheme sets, by the key after `auth.` in each option's id.
+_SCHEME_AUTH = ["prefix", "name"]
+
+# A credential is one by its record, wherever the model moves it.
+_SECRETS = [entry for entry in OPTION.values() if entry["active"] is True and entry["secret"] is True]
+
+# The options whose type the spec cannot default: lists and integers.
+_TYPED = [entry for entry in OPTION.values() if entry["active"] is True and "default" in entry]
+
+_CLEAN_DEFAULTS = clean_defaults()
+
+# Registration skips the clean settings, wherever the model places them, and
+# the feature map, whose blocks are registered one by one.
+_UNREGISTERED = ["clean", OPTION["feature"]["path"]] + \
+    [(OPTION.get("clean." + key) or {}).get("path", "clean." + key) for key in _CLEAN_DEFAULTS]
+
+
+# A context carrying only the clean registry, which exists before the real
+# options do.
 class _CleanCtx:
-    def __init__(self, cleancfg):
-        self.options = {"__derived__": {"clean": cleancfg}}
+    def __init__(self, cleancfg: dict[str, Any]) -> None:
+        self.cleancfg = cleancfg
 
 
 
-def _util_member(key):
+def _util_member(key: str) -> str | None:
     """Public camelCase option key -> snake_case utility member name.
 
     Returns None for a key that is NOT a public name. Public utility names are
@@ -37,92 +63,64 @@ def _util_member(key):
     return "".join(out)
 
 
-def make_options_util(ctx):
-    options = ctx.options or {}
-
-    # Merge custom utility overrides.
-    #
-    # A key naming a real utility member REPLACES it; anything else is
-    # attached as a custom extra. This mirrors ts, where the utility is an
-    # open object and one setprop does both.
-    #
-    # Without the replace half this was a no-op: every entry went to
-    # `utility.custom`, which nothing reads, so a caller passing
-    # `utility={"fetcher": my_transport}` - the documented way to script the
-    # transport, and the seam the shared feature corpus runs on - was
-    # silently ignored while ts and js honoured it.
-    #
-    # Option keys are camelCase, as ts spells them; members here are
-    # snake_case. Converting rather than listing keeps the mapping to one
-    # rule, so a utility added later is overridable without touching this.
-    custom_utils = vs.getprop(options, "utility")
-    if isinstance(custom_utils, dict):
-        utility = ctx.utility
-        if utility is not None:
-            for key, val in custom_utils.items():
-                member = _util_member(key)
-                if member is not None and member != "custom" and hasattr(utility, member):
-                    setattr(utility, member, val)
-                else:
-                    utility.custom[key] = val
+def make_options_util(ctx: ElementdemoContext) -> dict[str, Any]:
+    options = ctx.options if isinstance(ctx.options, dict) else {}
+    utility = ctx.utility
 
     # Feature INSTANCES supplied at construction (the station adopt path)
-    # are consumed by the constructor's feature-add loop straight from the
-    # RAW construction options - extend is consumed exactly once, at
-    # construction. They are stripped here so they never enter the cloned
-    # option map: vs.clone flattens arbitrary objects, and options_map()
-    # re-clones self.options on every request.
-    if isinstance(options, dict) and options.get("extend") is not None:
-        options = {k: v for k, v in options.items() if k != "extend"}
-
-    # `auth: None` is the documented way to disable auth outright, and
-    # prepare_auth honours it before it ever reads the apikey. It cannot
-    # survive validate: depending on the struct port a stored null is either
-    # REPLACED by the optspec default — transmitting the credential the
-    # caller withheld — or REJECTED outright. Withhold the key for validate,
-    # then put the null back. Same fix as ts/js/go make_options.
-    #
-    # Suppliedness cannot be recovered after validate, hence here, and it
-    # must tell an ABSENT auth from a present None: only the latter is a
-    # suppression.
-    authsuppressed = (
-        isinstance(options, dict) and "auth" in options and options["auth"] is None)
+    # are consumed by the constructor's feature-add loop from the option
+    # table, which holds them as given. They are kept out of the cloned
+    # option map, since vs.clone flattens arbitrary objects. A retired
+    # extend stays, to be refused below.
+    extend = None
+    xentry = OPTION.get("extend")
+    if xentry is not None and xentry["active"] is True:
+        extend = _walk(options, xentry["path"])
+        if extend is not None:
+            options = _without(options, xentry["path"].split("."))
+    extended = [f.get("name") if isinstance(f, dict) else getattr(f, "name", None)
+                for f in (extend if isinstance(extend, list) else [])]
 
     opts = vs.clone(options)
     if not isinstance(opts, dict):
         opts = {}
 
-    config = ctx.config or {}
-    cfgopts = {}
-    co = config.get("options") if isinstance(config, dict) else None
-    if isinstance(co, dict):
-        cfgopts = co
+    config = ctx.config if isinstance(ctx.config, dict) else {}
+    co = config.get("options")
+    cfgopts: dict[str, Any] = co if isinstance(co, dict) else {}
 
-    # The secret registry exists BEFORE validation, fed from the raw input,
-    # so the constructor's own rejection of a mistyped credential is clean
-    # too.
-    cfgclean = cfgopts.get("clean") if isinstance(cfgopts.get("clean"), dict) else {}
-    rawclean = opts.get("clean") if isinstance(opts.get("clean"), dict) else {}
-    cleancfg = make_clean_config(vs.merge([
-        {}, vs.clone(OPTSPEC.get("clean")), vs.clone(cfgclean), rawclean]))
+    sdkname = "SDK"
+    mn = vs.getpath(config, "main.name")
+    if isinstance(mn, str) and mn != "":
+        sdkname = mn
+    given = options
+
+    # Registered BEFORE validation, so refusing a mistyped credential is clean too.
+    cleanopts = dict(_CLEAN_DEFAULTS)
+    for layer in (cfgopts, opts):
+        for key, dflt in _CLEAN_DEFAULTS.items():
+            val = _read(layer, "clean." + key)
+            if val is not None and kind_of(val) == kind_of(dflt):
+                cleanopts[key] = val
+    cleancfg = make_clean_config(cleanopts)
     cleanctx = _CleanCtx(cleancfg)
-    _clean_add_options(cleanctx, {k: v for k, v in opts.items() if k != "clean"})
-    for raw in split_values(cfgclean.get("values")) + split_values(rawclean.get("values")):
+    _clean_add_options(cleanctx, opts)
+    for raw in clean_values(_read(cfgopts, "clean.values")) + \
+            clean_values(_read(opts, "clean.values")):
         clean_add_util(cleanctx, raw)
 
-    if authsuppressed:
-        opts.pop("auth", None)
-
-    # Feature add-order. options["feature"] may be given as an ordered LIST of
+    # Feature add-order. The feature option may be given as an ordered LIST of
     # {name, active, ...opts} entries (the list position IS the order in which
     # features are added), or as a {name: {opts}} map. Normalize a list to a
     # map (so merge/validate/init are unchanged) and remember the explicit
     # order; a map defaults to test-first so the `test` mock transport is
     # installed as the base of the transport wrapper chain.
-    featureorder = []
-    if isinstance(opts.get("feature"), list):
-        fmap = {}
-        for entry in opts["feature"]:
+    fpath = OPTION["feature"]["path"]
+    featureorder: list[str] = []
+    flist = _walk(opts, fpath)
+    if isinstance(flist, list):
+        fmap: Any = {}
+        for entry in flist:
             if not isinstance(entry, dict):
                 continue
             name = entry.get("name")
@@ -131,131 +129,450 @@ def make_options_util(ctx):
             fopts = {k: v for k, v in entry.items() if k != "name"}
             fmap[name] = fopts
             featureorder.append(name)
-        opts["feature"] = fmap
+        _place(opts, fpath, fmap)
+    _add_secrets(cleanctx, opts)
 
-    # THE OPTION SPEC IS GENERATED, NOT WRITTEN HERE.
-    #
-    # `schema.OPTSPEC` is built from the model: `main.kit.optspec` for the
-    # standard options, plus one entry per feature this target carries, taken
-    # from that feature's own `config.options` / `config.optspec`. Editing
-    # this file to add an option would put it back where it was — one of
-    # twenty hand-maintained copies of a schema nothing cross-checked — so
-    # add it to the model instead and every ported target validates it.
-    #
-    # NOT MUTATED. It is a module-level dict shared by every client this
-    # process constructs; anything this function defaults is applied to the
-    # RESULT, never to the spec.
+    # Refused before validation: an option in a former form, at a former path,
+    # retired, or a credential no scheme reads, saying why.
+    refused = refused_option(opts)
+    if refused is not None:
+        err = ctx.make_error(
+            refused["code"], sdkname + ": the " + refused["at"] + " option " + refused["text"])
+        clean_util(cleanctx, err)
+        raise err
+
+    cfgfeature = config.get("feature")
+
+    # Either switch puts the client in test mode; the mock transport is on
+    # unless the caller switched the feature off itself.
+    testpath = feature_path("test", "active")
+    if _read(opts, "test.active") is True and isinstance(cfgfeature, dict) and \
+            cfgfeature.get("test") is not None and not present(opts, testpath):
+        _place(opts, testpath, True)
+
+    fdefaults = _feature_defaults(cfgfeature, _walk(opts, fpath))
+    if fdefaults is not None:
+        _place(opts, fpath, fdefaults)
+
+    # The chosen scheme's auth options sit beneath the caller's, as the primary's do.
+    scheme = _auth_scheme(ctx, cleanctx, config, given, sdkname)
+    if isinstance(scheme, dict) and isinstance(scheme.get("auth"), dict):
+        cfgopts = _scheme_auth(cfgopts, scheme["auth"])
+
+    # A key naming a real utility member REPLACES it; anything else is
+    # attached as a custom extra. This mirrors ts, where the utility is an
+    # open object and one setprop does both. Option keys are camelCase, as
+    # ts spells them; members here are snake_case, converted by one rule.
+    # Read from the caller's map: vs.clone flattens a callable object.
+    custom_utils = _read(given, "utility")
+    if isinstance(custom_utils, dict) and utility is not None:
+        for key, val in custom_utils.items():
+            member = _util_member(key)
+            if member is not None and member != "custom" and hasattr(utility, member):
+                setattr(utility, member, val)
+            else:
+                utility.custom[key] = val
+
+    # THE OPTION SPEC IS GENERATED, NOT WRITTEN HERE: `schema.OPTSPEC` is
+    # built from the option records and each feature's own options, so an
+    # option is added to the model, never here. NOT MUTATED: it is shared by
+    # every client this process constructs.
     optspec = OPTSPEC
 
     # Preserve system.fetch before merge/validate.
-    sys_fetch = vs.getpath(opts, "system.fetch")
+    sys_fetch = _read(opts, "system.fetch")
 
-    # Clone the config side before merging: `config` is a process-wide
-    # singleton (see config.shared_config), and merge would otherwise use its
-    # nested dicts as merge TARGETS — one instance's options (server, headers,
-    # ...) would contaminate every instance constructed after it.
-    merged = vs.merge([{}, vs.clone(cfgopts), opts])
+    # Cloned: the process-wide config must not carry one client's options into the next.
+    merged = _overlay(vs.clone(cfgopts), opts)
+    for entry in _TYPED:
+        if not present(merged, entry["path"]):
+            _place(merged, entry["path"], vs.clone(entry["default"]))
+    _add_secrets(cleanctx, merged)
+    invalid: str | None = None
     try:
-        validated = vs.validate(merged, optspec)
-    except Exception as err:
+        validated = vs.validate(merged, _given_optspec(optspec, merged))
+    except Exception as failed:
+        invalid = str(failed)
+    if invalid is not None:
         # The message quotes the offending value.
+        err = ctx.make_error("options_invalid", invalid)
         clean_util(cleanctx, err)
-        raise
-    if not isinstance(validated, dict):
-        validated = {}
-    opts = validated
+        raise err
+    opts = validated if isinstance(validated, dict) else {}
 
-    # Restore the suppression the optspec default would otherwise erase.
-    if authsuppressed:
-        opts["auth"] = None
+    if sys_fetch is not None:
+        _place(opts, OPTION["system.fetch"]["path"], sys_fetch)
 
-    # Resolve a templated base URL (e.g. https://{tenant_id}.hanko.io).
-    # Every placeholder must resolve to a non-empty value: from
-    # options["server"] (user), else the config default. A placeholder that
-    # resolves to "" is a construction ERROR in live mode — the URL cannot
-    # work — but in test mode substitutes the deterministic value
-    # "test-<name>" so offline tests need no configuration.
-    base = opts.get("base")
+    authoff = _read(opts, "auth.active") is False
+
+    testmode = _read(opts, "test.active") is True or _read(opts, "feature.test.active") is True
+
+    unset = None if testmode else next(
+        (entry for entry in OPTION.values() if entry["required"] is True
+         and _walk(opts, entry["path"]) in (None, "")), None)
+    if unset is not None:
+        err = ctx.make_error(
+            "option_required", sdkname + ": the " + unset["path"] + " option is required")
+        clean_util(cleanctx, err)
+        raise err
+
+    # A server named by the caller gives the base URL, unless the caller gave
+    # one, and its variables' defaults, beneath the caller's.
+    basepath = OPTION["base"]["path"]
+    named = _read(given, "server.name")
+    givenbase = _read(given, "base")
+    variables = _read(opts, "server.variable")
+    if isinstance(named, str):
+        declared = config.get("servers")
+        servers = [s for s in declared if isinstance(s, dict)] if isinstance(declared, list) else []
+        found = next((s for s in servers if named == s.get("name")), None)
+        if found is None:
+            names = [str(s.get("name")) for s in servers]
+            err = ctx.make_error(
+                "server_unknown", sdkname + ": no server is named '" + named +
+                "': the API declares " + (", ".join(names) if names else "none"))
+            clean_util(cleanctx, err)
+            raise err
+        if not isinstance(givenbase, str) or givenbase == "":
+            _place(opts, basepath, found.get("url"))
+        own = found.get("variables")
+        variables = vs.clone(own if isinstance(own, dict) else {})
+        caller = _read(given, "server.variable")
+        if caller is not None:
+            variables = _overlay(variables, caller)
+        _place(opts, OPTION["server.variable"]["path"], variables)
+
+    # A templated base URL (e.g. https://{tenant_id}.hanko.io) takes each
+    # variable from the caller, else the server's default. One left empty
+    # refuses a live client; test mode fills "test-<name>".
+    base = _read(opts, "base")
     if isinstance(base, str) and "{" in base:
-        import re as _re
-        testmode = (
-            vs.getpath(opts, "test.active") is True
-            or vs.getpath(opts, "feature.test.active") is True
-        )
-        server = opts.get("server") if isinstance(opts.get("server"), dict) else {}
-        sdkname = "SDK"
-        if isinstance(config, dict):
-            mn = vs.getpath(config, "main.name")
-            if isinstance(mn, str) and mn != "":
-                sdkname = mn
+        values = variables if isinstance(variables, dict) else {}
 
-        def _sub(m):
+        def _sub(m: re.Match[str]) -> str:
             name = m.group(1)
-            val = server.get(name)
+            val = values.get(name)
             val = val if isinstance(val, str) else ""
             if val == "":
                 if testmode:
                     return "test-" + name
-                raise ValueError(
+                err = ctx.make_error(
+                    "server_var_required",
                     sdkname + ": the server variable '" + name + "' is required: "
-                    "the API base URL is '" + base + "' — pass "
-                    '{"server": {"' + name + '": "..."}} in the SDK options')
+                    "the API base URL is '" + base + "' — pass " +
+                    _passed(OPTION["server.variable"]["path"], "{ " + name + ": '...' }") +
+                    " in the SDK options")
+                clean_util(cleanctx, err)
+                raise err
             return val
 
-        opts["base"] = _re.sub(r"\{([A-Za-z0-9_]+)\}", _sub, base)
+        _place(opts, basepath, re.sub(r"\{([A-Za-z0-9_]+)\}", _sub, base))
 
-    # Restore system.fetch.
-    if sys_fetch is not None:
-        if isinstance(opts.get("system"), dict):
-            opts["system"]["fetch"] = sys_fetch
-        else:
-            opts["system"] = {"fetch": sys_fetch}
+    # An active feature is one this SDK generates, or one an extend instance
+    # carries (station's adopt path): the constructor can add no other.
+    generated = sorted(cfgfeature.keys()) if isinstance(cfgfeature, dict) else []
+    fmap = _walk(opts, fpath)
+    fmap = fmap if isinstance(fmap, dict) else {}
+    for fname in sorted(fmap.keys()):
+        fopts = fmap.get(fname)
+        if isinstance(fopts, dict) and fopts.get("active") is True \
+                and fname not in generated and fname not in extended:
+            err = ctx.make_error(
+                "feature_unknown", sdkname + ": no feature is named '" + fname +
+                "': the SDK generates " + (", ".join(generated) if generated else "none"))
+            clean_util(cleanctx, err)
+            raise err
 
-    # Resolve the feature add-order: an explicit list order (above) wins;
-    # otherwise order the map test-first, then the remaining names sorted, so
-    # the outcome is deterministic and `test` is always the base transport.
-    if len(featureorder) == 0:
-        fmap = opts.get("feature")
-        names = sorted(fmap.keys()) if isinstance(fmap, dict) else []
-        if "test" in names:
-            featureorder = ["test"] + [n for n in names if n != "test"]
-        else:
-            featureorder = names
-        # Station special case, mirroring test's: its transport wrap must
-        # sit immediately outside the base transport (inside every other
-        # transport wrap), so map-form activation hoists it to just after
-        # test - or first, when no test entry exists. Without this the
-        # sorted default would init station last and wrap OUTSIDE the
-        # recording features, turning its wire-truth events into fiction.
-        if "station" in featureorder:
-            featureorder = [n for n in featureorder if n != "station"]
-            at = featureorder.index("test") + 1 if "test" in featureorder else 0
-            featureorder.insert(at, "station")
+    # Refused without the credential the scheme needs, unless auth is off,
+    # the client is in test mode, or the secrets feature supplies it later.
+    credential = config.get("credential")
+    if isinstance(scheme, dict) and isinstance(scheme.get("credential"), list):
+        credential = scheme["credential"]
+    missing = [path for path in (credential if isinstance(credential, list) else [])
+               if not isinstance(_walk(opts, path), str) or _walk(opts, path) == ""]
+    if missing and not authoff and not testmode and not secrets_active(opts):
+        err = ctx.make_error(
+            "auth_required", sdkname + ": the API requires a credential: set the " +
+            " and ".join(missing) + " option" + ("s" if 1 < len(missing) else "") +
+            ", or, for a client that calls only endpoints needing no credential, set " +
+            OPTION["auth.active"]["path"] + " to false")
+        clean_util(cleanctx, err)
+        raise err
 
-    # The clean block stays MUTABLE: features register what they resolve
-    # after construction.
-    opts["__derived__"] = {
-        "clean": cleancfg,
-        "featureorder": featureorder,
-    }
+    if scheme is not None and not authoff:
+        _place(opts, OPTION["auth.scheme"]["path"], scheme.get("name"))
+        if "hmac" == scheme.get("kind") and not testmode \
+                and _read(opts, "feature.hmac.active") is not True:
+            err = ctx.make_error(
+                "hmac_inactive", sdkname + ": the auth scheme '" + str(scheme.get("name")) +
+                "' signs every request, and the hmac feature that signs " +
+                ("is not active: set " + feature_path("hmac", "active") + ", or"
+                 if "hmac" in generated else "is not in this SDK:") +
+                " choose another scheme with " + OPTION["auth.scheme"]["path"])
+            clean_util(cleanctx, err)
+            raise err
+
+    # Resolve the feature add-order: an explicit list order (above) wins, and
+    # the names it leaves out follow it test-first, then sorted, so the outcome
+    # is deterministic and `test` is the base transport of a map. A feature
+    # this SDK generates is placed too where its switch sits outside the map.
+    listed = list(fmap.keys())
+    names = sorted(n for n in listed + [g for g in generated if g not in listed and
+                                         _read(opts, "feature." + g + ".active") is True]
+                   if n not in featureorder)
+    if "test" in names:
+        rest = ["test"] + [n for n in names if n != "test"]
+    else:
+        rest = names
+    # Station special case, mirroring test's: its transport wrap must
+    # sit immediately outside the base transport (inside every other
+    # transport wrap), so map-form activation hoists it to just after
+    # test - or first, when no test entry exists. Without this the
+    # sorted default would init station last and wrap OUTSIDE the
+    # recording features, turning its wire-truth events into fiction.
+    if "station" in rest:
+        rest = [n for n in rest if n != "station"]
+        at = rest.index("test") + 1 if "test" in rest else 0
+        rest.insert(at, "station")
+    featureorder = featureorder + rest
+
+    # The registry stays MUTABLE, as features register what they resolve after
+    # construction, and sits beside the options: callers read those back.
+    ctx.cleancfg = cleancfg
 
     # Again over the merged result: the config's own defaults can carry one.
-    _clean_add_options(cleanctx, {
-        k: v for k, v in opts.items() if k not in ("clean", "__derived__")})
+    _clean_add_options(cleanctx, opts)
+
+    # Last, once the options are final: each is read here, once, by its path.
+    table = make_option_table(opts, {
+        "featureorder": featureorder, "testmode": testmode,
+        "scheme": None if scheme is None or authoff else vs.clone(scheme),
+        "allowmethod": allow_set(_read(opts, "allow.method")),
+        "allowop": allow_set(_read(opts, "allow.op")),
+    })
+    if xentry is not None and xentry["active"] is True:
+        table[xentry["slot"]] = extend
+    ctx.optable = table
 
     return opts
 
 
+# The secrets feature supplies the credential at the transport, after the
+# construction check and the auth step.
+def secrets_active(options: Any) -> bool:
+    return secrets_place(SimpleNamespace(options=options))
+
+
+# A copy of the config's options with the primary's auth options replaced by
+# the scheme's, each at its option's path.
+def _scheme_auth(cfgopts: dict[str, Any], auth: dict[str, Any]) -> dict[str, Any]:
+    out: dict[str, Any] = vs.clone(cfgopts)
+    for key in _SCHEME_AUTH:
+        path = OPTION["auth." + key]["path"]
+        if key in auth:
+            _place(out, path, auth[key])
+        else:
+            _drop(out, path)
+    return out
+
+
+# An option's value at its path in a map, by its id.
+def _read(node: Any, id: str) -> Any:
+    entry = OPTION.get(id)
+    return _walk(node, entry["path"] if entry is not None else id)
+
+
+def _walk(node: Any, path: str) -> Any:
+    for key in path.split("."):
+        if not isinstance(node, dict):
+            return None
+        node = node.get(key)
+    return node
+
+
+def _add_secrets(cleanctx: _CleanCtx, opts: dict[str, Any]) -> None:
+    for entry in _SECRETS:
+        clean_add_sensitive(cleanctx, _walk(opts, entry["path"]), True)
+
+
+# The over values on base, which it changes: maps merge at every depth, and
+# anything else, a list among them, replaces what is beneath it.
+def _overlay(base: Any, over: Any) -> Any:
+    if not is_map(base) or not is_map(over):
+        return over
+    for key, val in over.items():
+        base[key] = _overlay(base.get(key), val)
+    return base
+
+
+# A value as a caller passes it at a path: `{ a: { b: value } }`.
+def _passed(path: str, value: str) -> str:
+    for key in reversed(path.split(".")):
+        value = "{ " + key + ": " + value + " }"
+    return value
+
+
+# Sets a value at a path, making the maps on the way.
+def _place(node: dict[str, Any], path: str, value: Any) -> None:
+    keys = path.split(".")
+    for key in keys[:-1]:
+        if not isinstance(node.get(key), dict):
+            node[key] = {}
+        node = node[key]
+    node[keys[-1]] = value
+
+
+def _drop(node: Any, path: str) -> None:
+    keys = path.split(".")
+    for key in keys[:-1]:
+        node = node.get(key) if isinstance(node, dict) else None
+    if isinstance(node, dict):
+        node.pop(keys[-1], None)
+
+
+# A copy of the map with the value at the path left out; the given map is untouched.
+def _without(node: Any, keys: list[str]) -> Any:
+    if not isinstance(node, dict) or keys[0] not in node:
+        return node
+    out = dict(node)
+    if 1 == len(keys):
+        del out[keys[0]]
+    else:
+        out[keys[0]] = _without(node[keys[0]], keys[1:])
+    return out
+
+
+# The caller's scheme, else the named server's, else the default server's
+# where the caller gave no base, else the primary.
+def _auth_scheme(ctx: ElementdemoContext, cleanctx: _CleanCtx, config: Any, given: dict[str, Any],
+                 sdkname: str) -> dict[str, Any] | None:
+    declared = config.get("schemes") if isinstance(config, dict) else None
+    schemes: list[dict[str, Any]] = \
+        [s for s in declared if isinstance(s, dict)] if isinstance(declared, list) else []
+    if _read(given, "auth.active") is False or 0 == len(schemes):
+        return None
+
+    servers = config.get("servers")
+    servers = [s for s in servers if isinstance(s, dict)] if isinstance(servers, list) else []
+    named = _read(given, "server.name")
+    givenbase = _read(given, "base")
+    if isinstance(named, str):
+        server = next((s for s in servers if named == s.get("name")), None)
+    elif not isinstance(givenbase, str) or "" == givenbase:
+        server = servers[0] if servers else None
+    else:
+        server = None
+    asked = _read(given, "auth.scheme")
+    name = asked if isinstance(asked, str) and "" != asked else \
+        (server or {}).get("scheme")
+    if name is None or "" == name:
+        return schemes[0]
+
+    # A declared name, else a kind exactly one scheme has.
+    kinded = [s for s in schemes if name == s.get("kind")]
+    found: dict[str, Any] | None = next((s for s in schemes if name == s.get("name")), None)
+    if found is None and 1 == len(kinded):
+        found = kinded[0]
+    names = [str(s.get("name")) for s in schemes if "" != s.get("name")]
+    if found is None and 1 < len(kinded):
+        err = ctx.make_error(
+            "scheme_ambiguous", sdkname + ": the API declares " + str(len(kinded)) + " '" +
+            name + "' schemes: name one of " + ", ".join(str(s.get("name")) for s in kinded))
+        clean_util(cleanctx, err)
+        raise err
+    if found is None:
+        err = ctx.make_error(
+            "scheme_unknown", sdkname + ": no auth scheme is named '" + name +
+            "': the API declares " + (", ".join(names) if names else "none"))
+        clean_util(cleanctx, err)
+        raise err
+
+    # prepare_auth places a credential where the primary scheme does, and nowhere else.
+    def where(auth: Any) -> str:
+        return (auth.get("in") if isinstance(auth, dict) else None) or "header"
+    primary = where(schemes[0].get("auth"))
+    if "hmac" != found.get("kind") and where(found.get("auth")) != primary:
+        err = ctx.make_error(
+            "scheme_placement", sdkname + ": the auth scheme '" + name +
+            "' sends its credential in the " + where(found.get("auth")) +
+            ", and this client places one in the " + str(primary))
+        clean_util(cleanctx, err)
+        raise err
+
+    return found
+
+
+# The model's options for a feature sit beneath the caller's.
+def _feature_defaults(cfgfeature: Any, feature: Any) -> dict[str, Any] | None:
+    if feature is not None and not isinstance(feature, dict):
+        return None
+    out = dict(feature or {})
+    for name, fdef in (cfgfeature if isinstance(cfgfeature, dict) else {}).items():
+        dflt = fdef.get("options") if isinstance(fdef, dict) else None
+        given = out.get(name)
+        if not isinstance(dflt, dict) or (given is None and dflt.get("active") is not True) \
+                or (given is not None and not isinstance(given, dict)):
+            continue
+        out[name] = _overlay(vs.clone(dflt), given) if name in out else vs.clone(dflt)
+    return out
+
+
+# The spec less the optional entries the options leave out, one per set:
+# validating their alternatives is the bulk of a client's construction.
+_GIVEN_OPTSPEC: dict[tuple[tuple[str, ...], tuple[str, ...]], Any] = {}
+
+
+def _given_optspec(optspec: Any, opts: Any) -> Any:
+    fpath = OPTION["feature"]["path"]
+    top = _unused_optional(optspec, opts)
+    named = _unused_optional(vs.getpath(optspec, fpath), vs.getpath(opts, fpath))
+    if not top and not named:
+        return optspec
+    key = (tuple(top), tuple(named))
+    spec = _GIVEN_OPTSPEC.get(key)
+    if spec is None:
+        spec = vs.clone(optspec)
+        for name in top:
+            vs.delprop(spec, name)
+        for name in named:
+            vs.delprop(vs.getpath(spec, fpath), name)
+        _GIVEN_OPTSPEC[key] = spec
+    return spec
+
+
+# An absent value gives no keys. A map spec left with no named key validates
+# as open, unless its `$CHILD` names every given key anyway.
+def _unused_optional(spec: Any, given: Any) -> list[str]:
+    given = {} if given is None else given
+    if not vs.ismap(spec) or not vs.ismap(given):
+        return []
+    names = vs.keysof(given)
+    keys = vs.keysof(spec)
+    drop = [key for key in keys if "$" not in key and key not in names
+            and _optional_entry(vs.getprop(spec, key))]
+    named = any("$" not in key and key not in drop for key in keys)
+    return drop if named or vs.haskey(spec, "`$CHILD`") else []
+
+
+# [`$NOF`, {min: 1}, ..., `$NIL`]: an absent value passes it and stays absent.
+def _optional_entry(spec: Any) -> bool:
+    count = vs.getelem(spec, 1)
+    least = vs.getprop(count, "min")
+    return (vs.islist(spec) and "`$NOF`" == vs.getelem(spec, 0)
+            and "`$NIL`" == vs.getelem(spec, -1) and vs.ismap(count)
+            and 1 == len(vs.keysof(count)) and type(least) in (int, float) and 1 == least)
+
+
 # A feature's name is not a field name: only the sensitive names inside its
-# settings count, so `secrets` does not make every setting a secret. Entity
-# blocks (per-entity settings, seeded records) hold no credential, and nor do
-# rbac's rules, keyed by entity and operation names.
-def _clean_add_options(cleanctx, opts):
-    top = {k: v for k, v in opts.items() if k not in ("feature", "entity")}
-    if "test" in top:
-        top["test"] = _plain(top["test"], None)
+# settings count, so `secrets` does not make every setting a secret. The test
+# feature's entity data holds no credential, and nor do rbac's rules, keyed by
+# entity and operation names.
+def _clean_add_options(cleanctx: _CleanCtx, opts: dict[str, Any]) -> None:
+    top: Any = opts
+    for path in _UNREGISTERED:
+        top = _without(top, path.split("."))
     clean_add_sensitive(cleanctx, top)
-    feature = opts.get("feature")
+    feature = _walk(opts, OPTION["feature"]["path"])
     if isinstance(feature, dict):
         blocks = list(feature.items())
     elif isinstance(feature, list):
@@ -266,7 +583,7 @@ def _clean_add_options(cleanctx, opts):
         clean_add_sensitive(cleanctx, _plain(fopts, name))
 
 
-def _plain(block, name):
+def _plain(block: Any, name: Any) -> Any:
     if isinstance(block, dict):
         omit = ("entity", "rules") if "rbac" == name else ("entity",)
         return {k: v for k, v in block.items() if k not in omit}

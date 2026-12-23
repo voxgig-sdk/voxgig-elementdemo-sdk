@@ -2,6 +2,8 @@ package core
 
 import (
 	"fmt"
+	"io"
+	"reflect"
 	"regexp"
 	"strings"
 
@@ -14,7 +16,9 @@ type Response struct {
 	Headers    any
 	JsonFunc   func() any
 	Body       any
-	Err        error
+	// A reader of the body, its headers readable before the first byte.
+	Stream io.Reader
+	Err    error
 	// Set by a transport that could not read a non-blank body as JSON.
 	Unreadable bool
 }
@@ -52,14 +56,33 @@ func NewResponse(resmap map[string]any) *Response {
 
 	unreadable, _ := vs.GetProp(resmap, "unreadable").(bool)
 
+	stream, _ := vs.GetProp(resmap, "stream").(io.Reader)
+	if nil == stream {
+		stream, _ = body.(io.Reader)
+	}
+
 	return &Response{
 		Status:     status,
 		StatusText: statusText,
 		Headers:    headers,
 		JsonFunc:   jsonFunc,
 		Body:       body,
+		Stream:     stream,
 		Err:        err,
 		Unreadable: unreadable,
+	}
+}
+
+// LetGo closes the readers of an answer no one reads; one reader held as both
+// its stream and its body is closed once.
+func LetGo(stream any, body any) {
+	first, _ := stream.(io.Closer)
+	if nil != first {
+		first.Close()
+	}
+	second, _ := body.(io.Closer)
+	if nil != second && !(nil != first && reflect.ValueOf(first).Comparable() && first == second) {
+		second.Close()
 	}
 }
 

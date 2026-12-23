@@ -56,6 +56,7 @@ class TestGroupDirect:
             assert helpers.to_int(result["status"]) == 200
             assert isinstance(result["data"], list)
             assert len(result["data"]) == 2
+            assert result["text"] == setup["body"]
             assert len(setup["calls"]) == 1
 
     def test_should_direct_load_group(self):
@@ -109,6 +110,7 @@ class TestGroupDirect:
             assert result["data"] is not None
             if isinstance(result["data"], dict):
                 assert result["data"]["id"] == "direct01"
+            assert result["text"] == setup["body"]
             assert len(setup["calls"]) == 1
 
 
@@ -132,12 +134,12 @@ def _group_direct_setup(mockres):
         # client; the generated fields below overwrite anything they name.
         merged_opts = dict(runner.live_client_options())
         merged_opts.update({
-            "apikey": env.get("ELEMENTDEMO_APIKEY"),
-            "server": {
+            **runner.credential(env.get("ELEMENTDEMO_APIKEY")),
+            "server": {"variable": {
                 "account_id": env.get("ELEMENTDEMO_SERVER_ACCOUNT_ID"),
-            },
+            }},
         })
-        client = ElementdemoSDK(merged_opts)
+        client = ElementdemoSDK(runner.at_path(merged_opts))
         idmap = env.get("ELEMENTDEMO_TEST_GROUP_ENTID")
         return {
             "client": client,
@@ -146,26 +148,32 @@ def _group_direct_setup(mockres):
             "idmap": idmap if isinstance(idmap, dict) else {},
         }
 
+    if mockres is None:
+        mockres = {"id": "direct01"}
+    body = json.dumps(mockres)
+
     def mock_fetch(url, init):
         calls.append({"url": url, "init": init})
         return {
             "status": 200,
             "statusText": "OK",
             "headers": {},
-            "json": lambda: mockres if mockres is not None else {"id": "direct01"},
-            "body": "mock",
+            "json": lambda: mockres,
+            "body": body,
         }, None
 
-    client = ElementdemoSDK({
+    client = ElementdemoSDK(runner.at_path({
+        "auth": {"active": False},
         "base": "http://localhost:8080",
         "system": {
             "fetch": mock_fetch,
         },
-    })
+    }))
 
     return {
         "client": client,
         "calls": calls,
         "live": False,
         "idmap": {},
+        "body": body,
     }
