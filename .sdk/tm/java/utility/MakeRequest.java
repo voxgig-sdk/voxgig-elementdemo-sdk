@@ -44,8 +44,15 @@ final class MakeRequest {
     }
 
     if (ctx.ctrl.explain != null) {
-      ctx.ctrl.explain.put("fetchdef", fetchdef);
+      // A copy without the transfer record, which holds what the transfer moved.
+      Map<String, Object> explained = new LinkedHashMap<>(fetchdef);
+      explained.remove("transfer");
+      explained.remove("reopen");
+      ctx.ctrl.explain.put("fetchdef", explained);
     }
+
+    // What the transport is handed, for the hooks after this step.
+    ctx.out.put("fetchdef", fetchdef);
 
     spec.step = "prerequest";
 
@@ -53,6 +60,9 @@ final class MakeRequest {
     Object fetched = null;
     RuntimeException fetchErr = null;
     try {
+      if (ctx.ctrl.cancelled()) {
+        throw ctx.makeError("request_aborted", "request aborted");
+      }
       fetched = utility.fetcher.fetch(ctx,
           url instanceof String ? (String) url : "", fetchdef);
     }
@@ -60,7 +70,12 @@ final class MakeRequest {
       fetchErr = err;
     }
 
-    if (fetchErr != null) {
+    // A request that failed once its signal was done failed because of it,
+    // whatever the transport threw for it.
+    if (fetchErr != null && ctx.ctrl.cancelled()) {
+      response.err = ctx.makeError("request_aborted", "request aborted");
+    }
+    else if (fetchErr != null) {
       response.err = fetchErr;
     }
     else if (fetched == null) {
@@ -69,10 +84,21 @@ final class MakeRequest {
       response = new Response(resmap);
     }
     else if (fetched instanceof Map) {
+      Transfer.registerLocation(ctx, url, fetched);
       response = new Response((Map<String, Object>) fetched);
     }
     else {
       response.err = ctx.makeError("request_invalid_response", "response: invalid type");
+    }
+
+    // A source that failed while the transport read it says why; the
+    // transport's own report names only itself.
+    RuntimeException failure = spec.body instanceof BodyPlan ? ((BodyPlan) spec.body).failure : null;
+    if (spec.body instanceof BodyPlan) {
+      ((BodyPlan) spec.body).release();
+    }
+    if (failure != null && response.err != null) {
+      response.err = failure;
     }
 
     spec.step = "postrequest";

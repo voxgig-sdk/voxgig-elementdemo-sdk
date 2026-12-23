@@ -15,4 +15,24 @@ public class Control {
   public String actor = "";
 
   public Map<String, Object> paging;
+
+  // Set by an entity's binary handle: the slot, the direction its bytes move
+  // (`read` or `write`), and after a read the bytes themselves.
+  public Map<String, Object> transfer;
+
+  // Called as a binary transfer moves, at most every 100 ms and once at the end.
+  public java.util.function.Consumer<Map<String, Object>> progress;
+
+  // Cancels the request: done, by cancel or completion, cancels the call,
+  // and a binary transfer between its chunks.
+  public java.util.concurrent.Future<?> signal;
+
+  public boolean cancelled() {
+    return signal != null && signal.isDone();
+  }
+  // One of the point's declared response types, sent as Accept.
+  public String accept;
+
+  // Headers for this call alone, over the client's headers option.
+  public Map<String, Object> headers;
 }

@@ -1,5 +1,5 @@
 
-import { cmp, Content, isAuthActive, canonScalarKey, entityIdField, pickExampleEntity, goModule, requiredItems, litPair, matchExampleItems, requestExampleItems, envLocalAt, cdTarget, fact, directRoute } from '@voxgig/sdkgen'
+import { cmp, Content, isAuthActive, canonScalarKey, entityIdField, pickExampleEntity, requiredItems, litPair, matchExampleItems, requestExampleItems, envLocalAt, cdTarget, fact, directRoute, entityListVar, stringLiteral, credentialIds, optionPairs, optionPath } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -7,7 +7,12 @@ import {
   nom,
 } from '@voxgig/apidef'
 
-import { goVarName } from './utility_go'
+import { goObject, goVarName } from './utility_go'
+
+import { LANG, goModule } from './Language_go'
+
+const lit = (text: any): string => stringLiteral(LANG, String(text))
+
 
 
 function goLit(type: any): string {
@@ -28,7 +33,19 @@ function cap(s: string): string {
 const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
   const { target, ctx$: { model } } = props
   const dx = directRoute(model)
+
   const ENVVAR = fact(model.main[KIT], 'env')
+  // The options a required credential needs, read as the quick start reads them.
+  const records = fact(model.main[KIT], 'option')
+  const credential = fact(model.main[KIT], 'auth').credential
+  const [credId, secretId] = credentialIds(model)
+  const fetchPairs = optionPairs(model, [
+    ...[[credId, ENVVAR.apikey], [secretId, ENVVAR.secret]]
+      .filter(([id]) => null != id && credential.includes(records[id]?.path))
+      .map(([id, env]) => [id, `os.Getenv("${env}")`] as [string, any]),
+    ['base', '"http://localhost:8080"'],
+    ['system.fetch', '(func(string, map[string]any) (map[string]any, error))(mockFetch)'],
+  ])
 
   const gomodule = goModule(model, target.name)
 
@@ -48,28 +65,28 @@ const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
     const items = (isMatchOp ? matchExampleItems(exampleEntity, primaryOp, idF) : requiredItems(exampleEntity, 'list'))
       .sort((a: any, b: any) => (a.name === idF ? 0 : 1) - (b.name === idF ? 0 : 1))
     testArg = 0 < items.length
-      ? `map[string]any{${items.map((it: any) => litPair('go', it.name, isMatchOp && it.name === idF ? '"test01"' : goLit(it.type))).join(', ')}}`
+      ? `map[string]any{${items.map((it: any) => litPair(LANG, it.name, isMatchOp && it.name === idF ? '"test01"' : goLit(it.type))).join(', ')}}`
       : 'nil'
   } else if (exampleEntity && ('create' === primaryOp || 'update' === primaryOp || 'patch' === primaryOp)) {
     const items = requestExampleItems(exampleEntity, primaryOp)
       .filter((it: any) => it.name !== idF && it.name !== 'id')
     const required = items.filter((it: any) => !it.optional)
     const chosen = required.length ? required : items.slice(0, 3)
-    testArg = `map[string]any{${chosen.map((it: any) => litPair('go', it.name, goLit(it.type))).join(', ')}}`
+    testArg = `map[string]any{${chosen.map((it: any) => litPair(LANG, it.name, goLit(it.type))).join(', ')}}`
   }
 
   // The op-driven test-mode block, shown only when the SDK has an entity op.
   // A direct()-only SDK (no ops anywhere) shows a Direct() call instead — never
   // a fabricated method (`cap(primaryOp)` would also fail on a null op).
   const testModeExample = 'list' === primaryOp
-    ? `${eLower}s, err := client.${eName}(nil).List(
+    ? `${entityListVar(eLower, LANG)}, err := client.${eName}(nil).List(
     ${testArg}, nil,
 )
 if err != nil {
     panic(err)
 }
 // A []any of entities, one per mock record.
-for _, item := range ${eLower}s.([]any) {
+for _, item := range ${entityListVar(eLower, LANG)}.([]any) {
     fmt.Println(item.(sdk.Entity).Data())
 }`
     : primaryOp
@@ -106,9 +123,9 @@ For endpoints not covered by entity methods:
 
 \`\`\`go
 result, err := client.Direct(map[string]any{
-    "path":   "${dx.path}",
+    "path":   ${lit(dx.path)},
     "method": "${dx.method}",
-    "params": map[string]any{"${dx.param}": "example"},
+    "params": map[string]any{${lit(dx.param)}: "example"},
 })
 if err != nil {
     panic(err)
@@ -124,9 +141,9 @@ if result["ok"] == true {
 
 \`\`\`go
 fetchdef, err := client.Prepare(map[string]any{
-    "path":   "${dx.path}",
+    "path":   ${lit(dx.path)},
     "method": "${dx.method}",
-    "params": map[string]any{"${dx.param}": "example"},
+    "params": map[string]any{${lit(dx.param)}: "example"},
 })
 if err != nil {
     panic(err)
@@ -147,7 +164,7 @@ client := sdk.Test()
 ${testModeExample}
 \`\`\`
 
-### Use a custom fetch function
+${null == optionPath(model, 'system.fetch') ? '' : `### Use a custom fetch function
 
 Replace the HTTP transport with your own function:
 
@@ -163,18 +180,13 @@ mockFetch := func(url string, init map[string]any) (map[string]any, error) {
     }, nil
 }
 
-client, err := sdk.New${model.const.Name}SDK(map[string]any{
-    "base": "http://localhost:8080",
-    "system": map[string]any{
-        "fetch": (func(string, map[string]any) (map[string]any, error))(mockFetch),
-    },
-})
+client, err := sdk.New${model.const.Name}SDK(${goObject(fetchPairs, '')})
 if err != nil {
     panic(err)
 }
 \`\`\`
 
-### Run live tests
+`}### Run live tests
 
 Create a \`.env.local\` file ${envLocalAt(props.ctx$, target)}:
 
@@ -185,8 +197,11 @@ ${ENVVAR.live}=TRUE${apikeyEnvLine}${serverEnvLine}
 ${liveEnvNote}Then run:
 
 \`\`\`bash
-${cdTarget(target)}go test ./test/...
+${cdTarget(target)}go test -count=1 ./test/...
 \`\`\`
+
+Go caches test results and does not track \`.env.local\`, so \`-count=1\` makes
+it run the tests again rather than report the last run.
 
 `)
 

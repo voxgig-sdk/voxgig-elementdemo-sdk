@@ -7,7 +7,6 @@ import java.util.Map;
 import java.util.Objects;
 
 import JAVAPACKAGE.core.Context;
-import JAVAPACKAGE.core.Helpers;
 import JAVAPACKAGE.core.Spec;
 import JAVAPACKAGE.core.Utility;
 import JAVAPACKAGE.utility.struct.Struct;
@@ -30,12 +29,11 @@ final class MakeSpec {
     }
 
     Map<String, Object> point = ctx.point;
-    Map<String, Object> options = ctx.options;
     Utility utility = ctx.utility;
 
-    Object base = Struct.getprop(options, "base");
-    Object prefix = Struct.getprop(options, "prefix");
-    Object suffix = Struct.getprop(options, "suffix");
+    Object base = Option.option(ctx, Option.OPTION.get("base"));
+    Object prefix = Option.option(ctx, Option.OPTION.get("path.prefix"));
+    Object suffix = Option.option(ctx, Option.OPTION.get("path.suffix"));
 
     Object parts = Struct.getprop(point, "parts");
 
@@ -51,19 +49,31 @@ final class MakeSpec {
 
     ctx.spec.method = utility.prepareMethod.apply(ctx);
 
-    Object allowMethodRaw = Struct.getpath(options, List.of("allow", "method"));
-    String allowMethod = allowMethodRaw instanceof String ? (String) allowMethodRaw : "";
     // null-safe: an op outside the convention resolves NO method (see
     // PrepareMethod), which the allow list can never contain.
-    if (!Helpers.allowed(allowMethodRaw, ctx.spec.method)) {
+    if (!Option.allows(Option.option(ctx, Option.DERIVED.allowmethod), ctx.spec.method)) {
+      String allowMethod = Option.allowText(Option.option(ctx, Option.OPTION.get("allow.method")));
       throw ctx.makeError("spec_method_allow",
-          "Method \"" + ctx.spec.method
-              + "\" not allowed by SDK option allow.method value: \"" + allowMethod + "\"");
+          "Method \"" + ctx.spec.method + "\" not allowed by SDK option "
+              + Option.path("allow.method") + " value: \"" + allowMethod + "\"");
     }
 
     ctx.spec.params = utility.prepareParams.apply(ctx);
     ctx.spec.query = utility.prepareQuery.apply(ctx);
     ctx.spec.headers = utility.prepareHeaders.apply(ctx);
+
+    // A call's accept names one declared response type, and wins over the client's.
+    if (ctx.ctrl != null && ctx.ctrl.accept != null) {
+      String accept = Media.chosenMedia(point, ctx.ctrl.accept);
+      if (accept == null) {
+        String declared = String.join(", ", Media.declaredMedia(point));
+        throw ctx.makeError("spec_accept_undeclared", "Accept \"" + ctx.ctrl.accept
+            + "\" is not a response type operation \"" + ctx.op.name + "\" declares (declared: "
+            + (declared.isEmpty() ? "none" : declared) + ").");
+      }
+      ctx.spec.headers.keySet().removeIf((key) -> "accept".equalsIgnoreCase(key));
+      ctx.spec.headers.put("accept", accept);
+    }
 
     if ("graphql".equals(Struct.getprop(point, "kind", null))) {
       // GraphQL addresses one endpoint: no path parts, no query string, and

@@ -2,10 +2,13 @@ package sdktest
 
 
 import (
+	"encoding/json"
 	"fmt"
+	"io"
 	neturl "net/url"
 	"sort"
 	"strings"
+	"sync"
 	"testing"
 
 	sdk "GOMODULE"
@@ -57,6 +60,34 @@ func fhResponse(status int, data any, headers map[string]any) map[string]any {
 		"json":       (func() any)(func() any { return data }),
 		"headers":    h,
 	}
+}
+
+// fhLetGo is a body that counts the times it is let go.
+type fhLetGo struct {
+	mu       sync.Mutex
+	released int
+}
+
+func (b *fhLetGo) Read([]byte) (int, error) { return 0, io.EOF }
+
+func (b *fhLetGo) Close() error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.released++
+	return nil
+}
+
+func (b *fhLetGo) count() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.released
+}
+
+// fhHeld is fhResponse with a body that counts the times it is let go.
+func fhHeld(status int, body *fhLetGo) map[string]any {
+	res := fhResponse(status, map[string]any{"ok": status < 400}, nil)
+	res["body"] = body
+	return res
 }
 
 // fhRecorder is a mock transport recording every call, replying via an
@@ -113,7 +144,12 @@ type fhHarness struct {
 // utility whose fetcher is the mock server, and the requested features
 // initialised against it. Fires PostConstruct once wiring is complete.
 func fhMake(server sdk.FetcherFunc, features ...fhFeature) *fhHarness {
-	client := sdk.TestSDK(nil, nil)
+	return fhMakeWith(nil, server, features...)
+}
+
+// fhMakeWith is fhMake over a client built with the given SDK options.
+func fhMakeWith(sdkopts map[string]any, server sdk.FetcherFunc, features ...fhFeature) *fhHarness {
+	client := sdk.TestSDK(nil, atPath(sdkopts))
 	client.Features = []sdk.Feature{}
 
 	utility := client.GetUtility()
@@ -154,8 +190,14 @@ type fhOpSpec struct {
 	path    string
 	query   map[string]any
 	headers map[string]any
-	body    any
-	ctrl    map[string]any
+	body     any
+	ctrl     map[string]any
+	reqmatch map[string]any
+	reqdata  map[string]any
+	// Binary field values as the lift leaves them, and what a fetch
+	// definition carries beyond the request itself (transfer, reopen).
+	sources  map[string]any
+	fetchdef map[string]any
 }
 
 type fhOpResult struct {
@@ -164,6 +206,16 @@ type fhOpResult struct {
 	err    error
 	result *sdk.Result
 	ctx    *sdk.Context
+}
+
+// fhOpInput names the request argument an operation reads, as the generated
+// operation declares it.
+func fhOpInput(op string) string {
+	switch op {
+	case "create", "update", "patch":
+		return "data"
+	}
+	return "match"
 }
 
 func fhDefaultMethod(op string) string {
@@ -221,10 +273,14 @@ func (h *fhHarness) op(o fhOpSpec) fhOpResult {
 	}
 
 	ctx := h.utility.MakeContext(map[string]any{
-		"opname": opname,
-		"ctrl":   ctrl,
+		"opname":   opname,
+		"ctrl":     ctrl,
+		"reqmatch": o.reqmatch,
+		"reqdata":  o.reqdata,
 	}, h.rootctx)
-	ctx.Op = sdk.NewOperation(map[string]any{"entity": entity, "name": opname})
+	ctx.Op = sdk.NewOperation(map[string]any{
+		"entity": entity, "name": opname, "input": fhOpInput(opname)})
+	ctx.Sources = o.sources
 
 	h.utility.FeatureHook(ctx, "PostConstructEntity")
 
@@ -234,6 +290,9 @@ func (h *fhHarness) op(o fhOpSpec) fhOpResult {
 	}
 
 	h.utility.FeatureHook(ctx, "PreSpec")
+	if err, ok := ctx.Out["spec"].(error); ok {
+		return h.fail(ctx, err)
+	}
 	path := o.path
 	if path == "" {
 		path = "/" + entity
@@ -266,9 +325,19 @@ func (h *fhHarness) op(o fhOpSpec) fhOpResult {
 		"method":  ctx.Spec.Method,
 		"headers": ctx.Spec.Headers,
 	}
-	if ctx.Spec.Body != nil {
-		fetchdef["body"] = ctx.Spec.Body
+	switch body := ctx.Spec.Body.(type) {
+	case nil:
+	case map[string]any, []any:
+		// Serialised, as makeFetchDef serialises a structured body.
+		raw, _ := json.Marshal(body)
+		fetchdef["body"] = string(raw)
+	default:
+		fetchdef["body"] = body
 	}
+	for k, v := range o.fetchdef {
+		fetchdef[k] = v
+	}
+	ctx.Out["fetchdef"] = fetchdef
 
 	var response any
 	var fetchErr error

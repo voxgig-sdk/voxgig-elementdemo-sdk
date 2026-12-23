@@ -1,5 +1,5 @@
 
-import { cmp, each, Content, isAuthActive, fact, clientOptions, entityOps, entityPath, introOps } from '@voxgig/sdkgen'
+import { cmp, each, Content, isAuthActive, fact, optionDocs, entityOps, entityPath, introOps } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -34,9 +34,8 @@ const ReadmeModel = cmp(function ReadmeModel(props: any) {
     .filter((o) => opUnion.has(o)).map((o) => opRowDefs[o] + '\n').join('')
   const listResult = opUnion.has('list') ? ', and `list` a list of entities, one per\nrecord, as `Object`' : ''
 
-  const OPTION_KIND: Record<string, string> = { string: 'String', map: 'Map', list: 'List' }
-  const optionRows = clientOptions(model)
-    .map((o: any) => '| `' + o.name + '` | `' + OPTION_KIND[o.kind] + '` | ' + o.desc + ' |\n').join('')
+  const optionRows = optionDocs(model)
+    .map((o: any) => '| `' + o.name + '` | ' + o.typeCell + ' | ' + o.desc + ' |\n').join('')
 
   Content(`### ${SDK}
 
@@ -61,7 +60,7 @@ Creates a test-mode client with mock transport. Both arguments may be \`null\`.
 
 | Method | Signature | Description |
 | --- | --- | --- |
-| \`optionsMap\` | \`() -> Map\` | Deep copy of current SDK options. |
+| \`options\` | \`() -> Map\` | Deep copy of current SDK options. |
 | \`getUtility\` | \`() -> Utility\` | Copy of the SDK utility object. |
 | \`prepare\` | \`(fetchargs) -> Map\` | Build an HTTP request definition without sending. Raises on error. |
 | \`direct\` | \`(fetchargs) -> Map\` | Build and send an HTTP request. Returns a result map (branch on \`ok\`). |
@@ -99,7 +98,10 @@ The \`direct()\` escape hatch never raises — it returns a result
 | \`status\` | \`int\` | HTTP status code. |
 | \`headers\` | \`Map\` | Response headers. |
 | \`data\` | \`Object\` | Parsed JSON response body. |
+| \`text\` | \`String\` | Response body as received, before parsing. |
 
+\`text\` is empty when the response has no body, and absent when the body is
+bytes rather than text or the client is in test mode.
 On error, \`ok\` is \`false\` and \`err\` contains the error value.
 
 `)

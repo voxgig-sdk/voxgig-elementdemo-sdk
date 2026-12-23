@@ -227,7 +227,7 @@ public final class OmniResolver {
       Map<String, Object> opts = Helpers.toMapAny(options);
       Runner.Provider sub =
           sdkProvider(ElementdemoSDK.testSDK(null,
-              null == opts ? new LinkedHashMap<>() : opts));
+              null == opts ? new LinkedHashMap<>() : RunnerSupport.atPath(opts)));
       markDefProvider(sub);
       return sub;
     };
@@ -288,6 +288,12 @@ public final class OmniResolver {
 
     Context ctx = RunnerSupport.makeCtxFromMap(ctxmap, client, utility);
     RunnerSupport.fixctx(ctx, client);
+
+    // A context starts with no step output; a case may set some, such as the auth step's mark.
+    Map<String, Object> out = Helpers.toMapAny(ctxmap.get("out"));
+    if (null != out) {
+      ctx.out.putAll(out);
+    }
     return ctx;
   }
 

@@ -1,5 +1,5 @@
 
-import { cmp, each, Content, canonToType, entityIdField, safeVarName, exampleVarName, jsKey, entityOps, listMatchArg, matchExampleItems, requestExampleItems, fact } from '@voxgig/sdkgen'
+import { cmp, each, Content, canonToType, entityIdField, safeVarName, exampleVarName, entityOps, listMatchArg, matchExampleItems, requestExampleItems, fact, entitySlots, ReadmeEntityFiles, entityListVar } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -7,6 +7,9 @@ import {
 } from '@voxgig/apidef'
 
 import { exampleValue } from './utility_ts'
+import { fileLang } from './fileexample_ts'
+
+import { LANG, jsKey } from './Language_ts'
 
 
 const OP_DESC: Record<string, { method: string, desc: string }> = {
@@ -38,12 +41,15 @@ const ReadmeEntity = cmp(function ReadmeEntity(props: any) {
 
 `)
 
+  // The README shows one entity's files: the first that has a slot.
+  const filer = publishedEntities.find((e: any) => 0 < entitySlots(e).length)
+
   publishedEntities.map((entity: any) => {
     const opnames = entityOps(entity)
     const fields = Object.values(entity.fields || {})
     // Model-driven id key: null when this entity has no id-like field.
     const idF = entityIdField(entity)
-    const eVar = exampleVarName(entity.name, target.name)
+    const eVar = exampleVarName(entity.name, LANG)
 
     Content(`
 ### ${entity.Name}
@@ -87,7 +93,7 @@ const ReadmeEntity = cmp(function ReadmeEntity(props: any) {
 
       each(fields, (field: any) => {
         const desc = fact(model.main[KIT], 'field')[entity.name]?.[field.n]?.desc.cell ?? ''
-        Content(`| \`${field.n}\` | \`${canonToType(field.t, 'ts').replace(/\|/g, '\\|')}\` | ${desc} |
+        Content(`| \`${field.n}\` | \`${canonToType(field.t, LANG).replace(/\|/g, '\\|')}\` | ${desc} |
 `)
       })
 
@@ -120,7 +126,7 @@ const ${eVar} = await client.${entity.Name}().load(${loadArg})
       Content(`#### Example: List
 
 \`\`\`ts
-const ${eVar}s = await client.${entity.Name}().list(${listMatchArg('ts', entity)})
+const ${entityListVar(eVar, LANG)} = await client.${entity.Name}().list(${listMatchArg(LANG, entity)})
 \`\`\`
 
 `)
@@ -146,6 +152,10 @@ const ${eVar} = await client.${entity.Name}().create({
 \`\`\`
 
 `)
+    }
+
+    if (entity === filer) {
+      ReadmeEntityFiles({ target, entity, lang: fileLang(model, entity, target) })
     }
   })
 })

@@ -4,7 +4,7 @@ import * as Path from 'node:path'
 import {
   cmp, each, camelify, names,
   File, Content, Folder, Fragment, Line, FeatureHook, Slot,
-  entityClassName, entityCollection, opTypeName,
+  entityClassName, entityCollection, opTypeName, entitySlots, entitySession,
 } from '@voxgig/sdkgen'
 
 import {
@@ -13,6 +13,8 @@ import {
 } from '@voxgig/apidef'
 
 import { EntityOperation } from './EntityOperation_py'
+
+import { pyMatchTypeName } from './Language_py'
 
 
 const Entity = cmp(function Entity(props: any) {
@@ -28,6 +30,7 @@ const Entity = cmp(function Entity(props: any) {
 
   names(entrep, entity.Name, 'EntityName')
 
+  const matchType = pyMatchTypeName(entity, entityColl)
   const typeNames = [entity.Name]
   const opnamesAll = Object.keys(entity.op || {})
   ;['load', 'list', 'create', 'update', 'patch', 'remove'].forEach((opname: string) => {
@@ -37,11 +40,28 @@ const Entity = cmp(function Entity(props: any) {
   })
   const typesModule = model.const.Name.toLowerCase() + '_sdk.' +
     model.const.Name.toLowerCase() + '_types'
+  typeNames.push(matchType)
   const typeImport =
+    'from typing import Optional\n\n' +
     'from ' + typesModule + ' import (\n    ' +
     typeNames.join(',\n    ') + ',\n)'
 
   const ff = Path.normalize(__dirname + '/../../../src/cmp/py/fragment/')
+
+  // The entity's binary slots, by name; '' is its own bytes, reached with no name.
+  const slots = entitySlots(entity)
+  const session = entitySession(entity)
+  const slotDefs = Object.fromEntries(slots.map((slot: any) => [slot.name, {
+    action: slot.action,
+    ...(null == slot.read ? {} : { read: slot.read }),
+    ...(null == slot.write ? {} : { write: slot.write }),
+  }]))
+  const named = slots.map((slot: any) => slot.name).filter((name: string) => '' !== name)
+  const slotType = 'Literal[' + named.map((name: string) => JSON.stringify(name)).join(', ') + ']'
+  const slotParam = 0 === named.length ? '' : named.length < slots.length ?
+    ', slot: Optional[' + slotType + '] = None' : ', slot: ' + slotType
+  const slotArg = 0 === named.length ? '' : ', slot'
+  const handleModule = model.const.Name.toLowerCase() + '_sdk.utility.codec.handle_codec'
 
   Folder({ name: model.const.Name.toLowerCase() + '_sdk' }, () => {
   Folder({ name: 'entity' }, () => {
@@ -67,8 +87,44 @@ const Entity = cmp(function Entity(props: any) {
           entityname: entity.name,
 
           EntyClass: cls,
+          EntyMatchType: matchType,
 
           '# #TypeImports': typeImport,
+
+          '# #BinaryImport': 0 === slots.length ? '' :
+            (0 === named.length ? '' : 'from typing import Literal\n\n') +
+            'from ' + handleModule +
+            ' import BinaryHandle\n\nBINARY_SLOTS = ' + JSON.stringify(slotDefs, null, 4) + '\n',
+
+          '# #BinarySlot': 0 === slots.length ? '' :
+            `    # An entity's bytes never enter its data: they are reached by slot.
+    def binary(self${slotParam}) -> BinaryHandle:
+        return BinaryHandle(self, BINARY_SLOTS${slotArg})
+`,
+
+          '# #SessionDriver': null == session ? '' :
+            `    # An upload session: send() moves a whole source through the entity's own
+    # operations, from the offset the server holds.
+    BINARY_SESSION = ${JSON.stringify(session)}
+
+    def send(self, source, opts=None, ctrl=None) -> ${cls}:
+        return self._binary_session()["send"](source, opts, ctrl)
+
+    # What resumes this session in another process: plain data, and a capability.
+    def token(self) -> dict:
+        return self._binary_session()["token"]()
+
+    def resume(self, token) -> ${cls}:
+        return self._binary_session()["resume"](token)
+
+    def _binary_session(self):
+        feature = getattr(self._client, "_binary", None)
+        if feature is None:
+            raise self._entctx.make_error(
+                "binary_feature_inactive", 'Entity "${entity.name}" is an upload session: send(), '
+                "token() and resume() need the binary feature.")
+        return feature.session(self, self.BINARY_SESSION)
+`,
 
           // Feature-hook markers. jostraca's built-in `#Name-Tag` pattern is
           // hardcoded to `//` comments, so the Python fragment's

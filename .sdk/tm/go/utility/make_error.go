@@ -1,6 +1,7 @@
 package utility
 
 import (
+	"errors"
 	"fmt"
 
 	"GOMODULE/core"
@@ -58,6 +59,16 @@ func makeErrorUtil(ctx *core.Context, err error) (any, error) {
 	}
 	if se, ok := err.(*core.ElementdemoError); ok {
 		sdkErr.Code = cleanUtil(ctx, se.Code).(string)
+		if nil != se.Resume {
+			sdkErr.Resume, _ = cleanUtil(ctx, se.Resume).(map[string]any)
+		}
+	}
+	// Kept only when its text holds nothing clean would mask: a cause is printed.
+	var owned *callerFetchError
+	if errors.As(err, &owned) {
+		if text := owned.err.Error(); text == cleanUtil(ctx, text) {
+			sdkErr.Cause = owned.err
+		}
 	}
 
 	if ctx.Ctrl.Explain != nil {

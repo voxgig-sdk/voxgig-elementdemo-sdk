@@ -7,6 +7,7 @@ import java.util.Map;
 import JAVAPACKAGE.core.Context;
 import JAVAPACKAGE.core.Helpers;
 import JAVAPACKAGE.core.Operation;
+import JAVAPACKAGE.core.ParamDef;
 import JAVAPACKAGE.utility.struct.Struct;
 
 @SuppressWarnings({"unchecked"})
@@ -74,7 +75,54 @@ final class MakePoint {
     return best;
   }
 
+  private static boolean pathParam(Map<String, Object> point, String key) {
+    for (ParamDef pd : ParamDef.list(point)) {
+      if (key.equals(pd.name())) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  // Whether the call or its entity holds a select.exist key of a point: one
+  // of the point's path parameters wherever param() would find it, any other
+  // key in the call's argument or the entity's selector.
+  private static boolean present(Context ctx, Map<String, Object> reqselector,
+      Map<String, Object> selector, Map<String, Object> point, String key) {
+    if (pathParam(point, key)) {
+      return Param.paramValue(ctx, point, key) != null;
+    }
+    return Struct.getprop(reqselector, key, null) != null
+        || Struct.getprop(selector, key, null) != null;
+  }
+
+  // How many of a point's path parameters the call's own argument names,
+  // under the parameter's name or the point's alias for it.
+  private static int named(Map<String, Object> reqselector, Map<String, Object> point) {
+    int count = 0;
+    for (ParamDef pd : ParamDef.list(point)) {
+      if (pd.name() == null || pd.name().isEmpty()) {
+        continue;
+      }
+      String akey = Param.alias(point, pd.name());
+      if (Struct.getprop(reqselector, pd.name(), null) != null
+          || (!akey.isEmpty() && Struct.getprop(reqselector, akey, null) != null)) {
+        count++;
+      }
+    }
+    return count;
+  }
+
+  // Once the point is known, a body of bytes it answers is refused and the
+  // sources its binary fields carry are lifted out of the data.
   static Map<String, Object> makePoint(Context ctx) {
+    Map<String, Object> point = selectPoint(ctx);
+    Binary.bytesRefused(ctx);
+    Binary.liftSources(ctx);
+    return point;
+  }
+
+  private static Map<String, Object> selectPoint(Context ctx) {
     Object outPoint = ctx.out.get("point");
     if (outPoint != null) {
       // A PrePoint feature hook (e.g. rbac) may short-circuit the
@@ -90,14 +138,15 @@ final class MakePoint {
     }
 
     Operation op = ctx.op;
-    Map<String, Object> options = ctx.options;
 
-    Object allowOpRaw = Struct.getpath(options, List.of("allow", "op"));
-    String allowOp = allowOpRaw instanceof String ? (String) allowOpRaw : "";
-    if (!Helpers.allowed(allowOpRaw, op.name)) {
+    Object allowop = Option.option(ctx, Option.DERIVED.allowop);
+    if (OpKey.opKeys(ctx).stream().noneMatch((key) -> Option.allows(allowop, key))) {
+      String allowOp = Option.allowText(Option.option(ctx, Option.OPTION.get("allow.op")));
+      String action = OpKey.opAction(ctx);
       throw ctx.makeError("point_op_allow",
-          "Operation \"" + op.name
-              + "\" not allowed by SDK option allow.op value: \"" + allowOp + "\"");
+          "Operation \"" + op.name + (action == null ? "" : ":" + action)
+              + "\" not allowed by SDK option " + Option.path("allow.op") + " value: \""
+              + allowOp + "\"");
     }
 
     if (op.points.isEmpty()) {
@@ -126,8 +175,10 @@ final class MakePoint {
       ctx.point = op.points.get(0);
     }
     else {
+      // Of the points the call satisfies, the one whose path it names most
+      // closely; the first of equals.
       Map<String, Object> point = null;
-      boolean matched = false;
+      int best = -1;
       for (int i = 0; i < op.points.size(); i++) {
         Map<String, Object> cand = op.points.get(i);
         Map<String, Object> selectDef =
@@ -139,9 +190,7 @@ final class MakePoint {
           if (exist instanceof List) {
             for (Object ek : (List<Object>) exist) {
               String existkey = ek instanceof String ? (String) ek : "";
-              Object rv = Struct.getprop(reqselector, existkey, null);
-              Object sv = Struct.getprop(selector, existkey, null);
-              if (rv == null && sv == null) {
+              if (!present(ctx, reqselector, selector, cand, existkey)) {
                 found = false;
                 break;
               }
@@ -158,11 +207,14 @@ final class MakePoint {
         }
 
         if (found) {
-          point = cand;
-          matched = true;
-          break;
+          int score = named(reqselector, cand);
+          if (best < score) {
+            point = cand;
+            best = score;
+          }
         }
       }
+      boolean matched = -1 < best;
 
       // select.exist can list more than the params needed to pick a point, so
       // nothing matches — fall back to the entity's own route rather than
@@ -175,6 +227,29 @@ final class MakePoint {
         // through whenever the fallback lands on the action point itself.
         Object unmatchedAction =
             reqselector != null ? Struct.getprop(reqselector, "$action", null) : null;
+        List<Map<String, Object>> acting = new ArrayList<>();
+        for (Map<String, Object> cand : op.points) {
+          if (unmatchedAction != null && java.util.Objects.equals(unmatchedAction, Struct.getprop(
+              Helpers.toMapAny(Struct.getprop(cand, "select")), "$action", null))) {
+            acting.add(cand);
+          }
+        }
+        if (!acting.isEmpty()) {
+          List<String> missing = new ArrayList<>();
+          for (Map<String, Object> cand : acting) {
+            Object exist = Struct.getprop(Helpers.toMapAny(Struct.getprop(cand, "select")), "exist");
+            for (Object ek : exist instanceof List ? (List<Object>) exist : List.of()) {
+              String key = String.valueOf(ek);
+              if (!present(ctx, reqselector, selector, cand, key) && !missing.contains(key)) {
+                missing.add(key);
+              }
+            }
+          }
+          throw ctx.makeError("point_no_match", "Operation \"" + op.name + "\" action \""
+              + Struct.stringify(unmatchedAction)
+              + "\" has no endpoint whose required fields are all given (missing: "
+              + String.join(", ", missing) + ").");
+        }
         if (unmatchedAction != null) {
           throw ctx.makeError("point_action_invalid",
               "Operation \"" + op.name

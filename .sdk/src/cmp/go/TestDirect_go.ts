@@ -12,21 +12,26 @@ import {
   File,
   cmp,
   snakify,
-  isAuthActive,
   liveStrict, liveStrictNote,
   pointParts,
   pointSlash,
   pointPlaceholders,
   pointIsGraphql,
-  primaryPoint,
   liveExampleIds,
+  directPoint,
   liveQueryExamples,
   liveEntity,
   liveGetOnlyReason, LIVE_GETONLY_ENV,
   liveDirectGetOnly, liveExcludedLines, liveExcludedSummary,
   liveDirectDiscovery,
   fact,
+  stringLiteral,
 } from '@voxgig/sdkgen'
+
+import { LANG } from './Language_go'
+
+
+const lit = (text: any): string => stringLiteral(LANG, String(text))
 
 
 // Replace raw OpenAPI parameter names in path parts with model parameter names.
@@ -84,29 +89,6 @@ const TestDirect = cmp(function TestDirect(props: any) {
   const strict = liveStrict(model, target.name)
   const strictConst = entity.name + 'DirectLiveStrict'
 
-  const authActive = isAuthActive(model)
-  const authSecret = authActive && fact(model.main[KIT], 'auth').secret
-  const apikeyEnvEntry = authActive
-    ? `\n\t\t"${ENVVAR.apikey}":       "",${authSecret ? `\n\t\t"${ENVVAR.secret}":       "",` : ''}`
-    : ''
-  const apikeyLiveField = authActive
-    ? `\n\t\t\t"apikey": env["${ENVVAR.apikey}"],${authSecret ? `\n\t\t\t"secret": env["${ENVVAR.secret}"],` : ''}`
-    : ''
-
-  // A templated server URL (OpenAPI server variables) makes a LIVE client
-  // impossible to construct without values: makeOptions refuses rather than
-  // request a URL with a literal `{account_id}` in it. Taken from the
-  // environment, the same way the apikey is.
-  const svars = fact(model.main[KIT], 'server')
-  const serverEnvEntry = svars
-    .map((v: any) => `\n\t\t"${ENVVAR.server[v.name]}": ${JSON.stringify(v.dflt)},`).join('')
-  const serverLiveField = 0 === svars.length ? '' :
-    `\n\t\t"server": map[string]any{` +
-    svars.map((v: any) =>
-      `\n\t\t\t"${v.name}": env["${ENVVAR.server[v.name]}"],`).join('') +
-    `\n\t\t},`
-
-
   const opnames = Object.keys(entity.op || {})
   const hasLoad = opnames.includes('load')
   const hasList = opnames.includes('list')
@@ -118,8 +100,7 @@ const TestDirect = cmp(function TestDirect(props: any) {
   const loadOp = entity.op?.load
   const listOp = entity.op?.list
 
-  const loadPoint = null == loadOp?.points ? undefined :
-    primaryPoint(loadOp.points, entity.name, 'load')
+  const loadPoint = directPoint(entity, 'load')
   const loadIsGraphql = pointIsGraphql(loadPoint)
   const loadPath = loadPoint ? normalizePathParams(pointParts(loadPoint), loadPoint?.g?.params || [], loadPoint?.r?.param) + pointSlash(loadPoint) : ''
   const allLoadParams = loadPoint?.g?.params || []
@@ -140,8 +121,7 @@ const TestDirect = cmp(function TestDirect(props: any) {
   const loadParams = allLoadParams.filter((p: any) =>
     _renamedPlaceholders.has(p.n) || _renamedPlaceholders.has(p.or))
 
-  const listPoint = null == listOp?.points ? undefined :
-    primaryPoint(listOp.points, entity.name, 'list')
+  const listPoint = directPoint(entity, 'list')
   const listIsGraphql = pointIsGraphql(listPoint)
   const listPath = listPoint ? normalizePathParams(pointParts(listPoint), listPoint?.g?.params || [], listPoint?.r?.param) + pointSlash(listPoint) : ''
   const listParams = listPoint?.g?.params || []
@@ -161,21 +141,15 @@ const TestDirect = cmp(function TestDirect(props: any) {
     loadParams.length > 0 &&
     loadParams.every((p: any) => undefined !== p.ex && null !== p.ex)
   const loadExampleLines = loadAllHaveExamples
-    ? loadParams.map((p: any) => `\t\t\tparams["${p.n}"] = ${JSON.stringify(p.ex)}`).join('\n')
+    ? loadParams.map((p: any) => `\t\t\tparams[${lit(p.n)}] = ${JSON.stringify(p.ex)}`).join('\n')
     : ''
 
   const entidEnvVar = ENVVAR.entid[entity.name]
 
   const exampleIds = liveExampleIds(entity)
-  const exampleIdBlock = 0 === exampleIds.length ? '' :
-    `		// A path parameter's example stands in for an id *_ENTID does not give.
-		for k, v := range map[string]any{${exampleIds.map(([key, ex]) =>
-      `${JSON.stringify(key)}: ${JSON.stringify(ex)}`).join(', ')}} {
-			if idmap[k] == nil {
-				idmap[k] = v
-			}
-		}
-`
+  const examples = 0 === exampleIds.length ? 'nil' :
+    'map[string]any{' + exampleIds.map(([key, ex]) =>
+      `${JSON.stringify(key)}: ${JSON.stringify(ex)}`).join(', ') + '}'
 
   File({ name: entity.name + '_direct_test.' + target.ext }, () => {
 
@@ -187,7 +161,6 @@ import (
 	"strings"
 	"testing"
 
-	sdk "${gomodule}"
 	"${gomodule}/core"
 )
 
@@ -204,7 +177,7 @@ func Test${entity.Name}Direct(t *testing.T) {
     if (hasList && listPoint && !listIsGraphql) {
       const listParamStr = listParams.length > 0
         ? listParams.map((p: any, i: number) =>
-          `"${p.n}": "direct0${i + 1}"`).join(', ')
+          `${lit(p.n)}: "direct0${i + 1}"`).join(', ')
         : ''
 
       const listLiveParams = listParams.map((p: any) => {
@@ -219,7 +192,7 @@ func Test${entity.Name}Direct(t *testing.T) {
         ? listLiveParams.map((lp: any) => lp.key)
         : []
       const listLiveIdKeysGoLiteral = listLiveIdKeys.length > 0
-        ? `[]string{${listLiveIdKeys.map((k: string) => `"${k}"`).join(', ')}}`
+        ? `[]string{${listLiveIdKeys.map((k: string) => `${lit(k)}`).join(', ')}}`
         : ''
       const listSkipBlock = getOnlyKeysBlock(model, entity, 'direct-list-' + entity.name, listLiveIdKeys) +
         (listLiveIdKeys.length > 0
@@ -270,15 +243,15 @@ ${listLiveQueryLines}
         listLiveParams.forEach((lp: any, i: number) => {
           const placeholder = 'direct0' + (i + 1)
           Content(`		if setup.live {
-			params["${lp.name}"] = setup.idmap["${lp.key}"]
+			params[${lit(lp.name)}] = setup.idmap[${lit(lp.key)}]
 		} else {
-			params["${lp.name}"] = "${placeholder}"
+			params[${lit(lp.name)}] = ${lit(placeholder)}
 		}
 `)
         })
         Content(`
 		result, err := client.Direct(map[string]any{
-			"path":   "${listPath}",
+			"path":   ${lit(listPath)},
 			"method": "GET",
 			"params": params,
 			"query":  query,
@@ -287,7 +260,7 @@ ${listLiveQueryLines}
       } else {
         Content(`
 		result, err := client.Direct(map[string]any{
-			"path":   "${listPath}",
+			"path":   ${lit(listPath)},
 			"method": "GET",
 			"params": map[string]any{${listParamStr}},
 		})
@@ -313,6 +286,9 @@ ${listLiveQueryLines}
 			}
 			if core.ToInt(result["status"]) != 200 {
 				t.Fatalf("expected status 200, got %v", result["status"])
+			}
+			if result["text"] != setup.body {
+				t.Fatalf("expected text to be the body sent, got %v", result["text"])
 			}
 		}
 
@@ -363,7 +339,7 @@ ${listLiveQueryLines}
     if (hasLoad && loadPoint && !loadIsGraphql) {
       const loadParamStr = loadParams.length > 0
         ? loadParams.map((p: any, i: number) =>
-          `"${p.n}": "direct0${i + 1}"`).join(', ')
+          `${lit(p.n)}: "direct0${i + 1}"`).join(', ')
         : ''
 
       const discovery = liveDirectDiscovery(entity, loadParams, listPoint)
@@ -372,13 +348,13 @@ ${listLiveQueryLines}
       const liveKey = (p: any) => p.n === 'id' ? entity.name + '01' : p.n.replace(/_id$/, '') + '01'
       let loadLiveIdKeys: string[] = []
       if (loadParams.length > 0 && !loadAllHaveExamples) {
-        loadLiveIdKeys = [...new Set((discovery ?
+        loadLiveIdKeys = [...new Set<string>((discovery ?
           [...listParams, ...ancestorParams] : loadParams).map(liveKey))]
       }
       const loadSkipBlock = getOnlyKeysBlock(model, entity, 'direct-load-' + entity.name, loadLiveIdKeys) +
         (loadLiveIdKeys.length > 0
         ? `		if setup.live {
-			for _, _liveKey := range []string{${loadLiveIdKeys.map(k => `"${k}"`).join(', ')}} {
+			for _, _liveKey := range []string{${loadLiveIdKeys.map(k => `${lit(k)}`).join(', ')}} {
 				if v := setup.idmap[_liveKey]; v == nil {
 					liveMiss(t, ${strictConst}, "Live test blocked: needs %s via ${entidEnvVar}", _liveKey)
 					return
@@ -432,7 +408,7 @@ ${loadSkipBlock}		if setup.live {
             const key = p.n === 'id'
               ? entity.name + '01'
               : p.n.replace(/_id$/, '') + '01'
-            Content(`			listParams["${p.n}"] = setup.idmap["${key}"]
+            Content(`			listParams[${lit(p.n)}] = setup.idmap[${lit(key)}]
 `)
           }
 
@@ -446,7 +422,7 @@ ${loadSkipBlock}		if setup.live {
           }
 
           Content(`			listResult, listErr := client.Direct(map[string]any{
-				"path":   "${listPath}",
+				"path":   ${lit(listPath)},
 				"method": "GET",
 				"params": listParams,${'' === listQueryLines ? '' : `
 				"query":  listQuery,`}
@@ -471,12 +447,12 @@ ${loadSkipBlock}		if setup.live {
 			params[${JSON.stringify(discovery.param)}] = firstEnt[${JSON.stringify(discovery.field)}]
 `)
           for (const p of ancestorParams) {
-            Content(`			params["${p.n}"] = setup.idmap["${liveKey(p)}"]
+            Content(`			params[${lit(p.n)}] = setup.idmap[${lit(liveKey(p))}]
 `)
           }
         } else if (loadParams.length > 0) {
           for (const p of loadParams) {
-            Content(`			params["${p.n}"] = setup.idmap["${liveKey(p)}"]
+            Content(`			params[${lit(p.n)}] = setup.idmap[${lit(liveKey(p))}]
 `)
           }
         }
@@ -485,7 +461,7 @@ ${loadSkipBlock}		if setup.live {
           Content(`		} else {
 `)
           for (let i = 0; i < loadParams.length; i++) {
-            Content(`			params["${loadParams[i].n}"] = "direct0${i + 1}"
+            Content(`			params[${lit(loadParams[i].n)}] = "direct0${i + 1}"
 `)
           }
         }
@@ -495,7 +471,7 @@ ${loadSkipBlock}		if setup.live {
 
       Content(`
 		result, err := client.Direct(map[string]any{
-			"path":   "${loadPath}",
+			"path":   ${lit(loadPath)},
 			"method": "GET",
 `)
       if (loadParams.length > 0) {
@@ -534,6 +510,9 @@ ${loadSkipBlock}		if setup.live {
 			if result["data"] == nil {
 				t.Fatal("expected data to be non-nil")
 			}
+			if result["text"] != setup.body {
+				t.Fatalf("expected text to be the body sent, got %v", result["text"])
+			}
 		}
 
 		if !setup.live {
@@ -569,81 +548,21 @@ ${loadSkipBlock}		if setup.live {
 `)
     }
 
+    // The setup itself is setupDirect, in the package's setup_test.go. The
+    // alias keeps the name each file declared its own setup's type under.
     Content(`}
 
-type ${entity.name}DirectSetupResult struct {
-	client *sdk.${model.const.Name}SDK
-	calls  *[]map[string]any
-	live   bool
-	idmap  map[string]any
-}
+type ${entity.name}DirectSetupResult = directTestSetup
 
 func ${entity.name}DirectSetup(mockres any) *${entity.name}DirectSetupResult {
-	loadEnvLocal()
-
-	calls := &[]map[string]any{}
-
-	env := envOverride(map[string]any{
-		"${entidEnvVar}": map[string]any{},
-		"${ENVVAR.live}":    "FALSE",${apikeyEnvEntry}${serverEnvEntry}
-	})
-
-	live := env["${ENVVAR.live}"] == "TRUE"
-
-	if live {
-		// sdk-test-control.json's test.client.options seeds the live
-		// client; the generated fields below overwrite anything they name.
-		mergedOpts := map[string]any{}
-		for k, v := range liveClientOptions() {
-			mergedOpts[k] = v
-		}
-		for k, v := range map[string]any{${apikeyLiveField}${serverLiveField}
-		} {
-			mergedOpts[k] = v
-		}
-		client := newClient(mergedOpts)
-
-		idmap := map[string]any{}
-		if entidRaw, ok := env["${entidEnvVar}"]; ok {
-			if entidStr, ok := entidRaw.(string); ok && strings.HasPrefix(entidStr, "{") {
-				json.Unmarshal([]byte(entidStr), &idmap)
-			} else if entidMap, ok := entidRaw.(map[string]any); ok {
-				idmap = entidMap
-			}
-		}
-${exampleIdBlock}
-		return &${entity.name}DirectSetupResult{client: client, calls: calls, live: true, idmap: idmap}
-	}
-
-	mockFetch := func(url string, init map[string]any) (map[string]any, error) {
-		*calls = append(*calls, map[string]any{"url": url, "init": init})
-		return map[string]any{
-			"status":     200,
-			"statusText": "OK",
-			"headers":    map[string]any{},
-			"json": (func() any)(func() any {
-				if mockres != nil {
-					return mockres
-				}
-				return map[string]any{"id": "direct01"}
-			}),
-		}, nil
-	}
-
-	client := newClient(map[string]any{
-		"base": "http://localhost:8080",
-		"system": map[string]any{
-			"fetch": (func(string, map[string]any) (map[string]any, error))(mockFetch),
-		},
-	})
-
-	return &${entity.name}DirectSetupResult{client: client, calls: calls, live: false, idmap: map[string]any{}}
+	return setupDirect(${lit(entidEnvVar)}, ${examples}, mockres)
 }
 `)
 
     Content(`
 var _ = os.Getenv
 var _ = json.Unmarshal
+var _ = strings.Contains
 `)
   })
 })
@@ -684,7 +603,7 @@ function generateDirectGraphqlGo(
 `
 
   const mockVarLines = vars.map((v: any, i: number) =>
-    `\t\tvariables["${v.name}"] = "direct0${i + 1}"`).join('\n')
+    `\t\tvariables[${lit(v.name)}] = "direct0${i + 1}"`).join('\n')
 
   // A live call sends only the variables the document cannot run without.
   const liveVars = vars.filter((v: any) => String(v.gqltype || '').endsWith('!'))
@@ -692,7 +611,7 @@ function generateDirectGraphqlGo(
   const liveVarLines = liveVars.map((v: any) => {
     const from = v.from || v.name
     const key = ('id' === from ? entity.name : from.replace(/_id$/, '')) + '01'
-    return `\t\tvariables["${v.name}"] = setup.idmap["${key}"]`
+    return `\t\tvariables[${lit(v.name)}] = setup.idmap[${lit(key)}]`
   }).join('\n')
 
   const liveIdKeys = liveVars.map((v: any) => {
@@ -702,7 +621,7 @@ function generateDirectGraphqlGo(
 
   const skipBlock = liveIdKeys.length > 0
     ? `\t\tif setup.live {
-\t\t\tfor _, _liveKey := range []string{${liveIdKeys.map(k => `"${k}"`).join(', ')}} {
+\t\t\tfor _, _liveKey := range []string{${liveIdKeys.map(k => `${lit(k)}`).join(', ')}} {
 \t\t\t\tif v := setup.idmap[_liveKey]; v == nil {
 \t\t\t\t\tliveMiss(t, ${strictConst}, "Live test blocked: needs %s via ${entidEnvVar}", _liveKey)
 \t\t\t\t\treturn

@@ -1,5 +1,5 @@
 
-import { cmp, each, Content, canonToType, entityIdField, entityOps, listMatchArg, matchExampleItems, litString, requestExampleItems, fact } from '@voxgig/sdkgen'
+import { cmp, each, Content, canonToType, entityIdField, entityOps, listMatchArg, matchExampleItems, litString, requestExampleItems, fact, entityListVar, entitySlots, ReadmeEntityFiles } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -7,6 +7,9 @@ import {
 } from '@voxgig/apidef'
 
 import { exampleValue, goVarName } from './utility_go'
+import { fileLang } from './fileexample_go'
+
+import { LANG } from './Language_go'
 
 
 // Operation method spelling differs between Go and other languages — Go
@@ -40,6 +43,9 @@ const ReadmeEntity = cmp(function ReadmeEntity(props: any) {
 ## Entities
 
 `)
+
+  // The README shows one entity's files: the first that has a slot.
+  const filer = publishedEntities.find((e: any) => 0 < entitySlots(e).length)
 
   publishedEntities.map((entity: any) => {
     const opnames = entityOps(entity)
@@ -89,7 +95,7 @@ const ReadmeEntity = cmp(function ReadmeEntity(props: any) {
 
       each(fields, (field: any) => {
         const desc = fact(model.main[KIT], 'field')[entity.name]?.[field.n]?.desc.cell ?? ''
-        Content(`| \`${field.n}\` | \`${canonToType(field.t, 'go').replace(/\|/g, '\\|')}\` | ${desc} |
+        Content(`| \`${field.n}\` | \`${canonToType(field.t, LANG).replace(/\|/g, '\\|')}\` | ${desc} |
 `)
       })
 
@@ -106,7 +112,7 @@ const ReadmeEntity = cmp(function ReadmeEntity(props: any) {
           (a.name === idF ? 0 : 1) - (b.name === idF ? 0 : 1))
       const loadArg = 0 < loadItems.length
         ? `map[string]any{${loadItems.map((it: any) =>
-          `${litString('go', it.name)}: ${exampleValue(entity, entity.op && entity.op.load, it.name,
+          `${litString(LANG, it.name)}: ${exampleValue(entity, entity.op && entity.op.load, it.name,
             it.name === idF ? entity.name + '_id' : it.name)}`).join(', ')}}`
         : 'nil'
       Content(`#### Example: Load
@@ -126,12 +132,12 @@ fmt.Println(${eVar}.(sdk.Entity).Data()) // the loaded entity's record
       Content(`#### Example: List
 
 \`\`\`go
-${eVar}s, err := client.${entity.Name}(nil).List(${listMatchArg('go', entity)}, nil)
+${entityListVar(eVar, LANG)}, err := client.${entity.Name}(nil).List(${listMatchArg(LANG, entity)}, nil)
 if err != nil {
     panic(err)
 }
 // A []any of entities, one per record.
-for _, item := range ${eVar}s.([]any) {
+for _, item := range ${entityListVar(eVar, LANG)}.([]any) {
     fmt.Println(item.(sdk.Entity).Data())
 }
 \`\`\`
@@ -153,7 +159,7 @@ for _, item := range ${eVar}s.([]any) {
 result, err := client.${entity.Name}(nil).Create(map[string]any{
 `)
       createItems.map((it: any) => {
-        Content(`    ${litString('go', it.name)}: ${exampleValue(entity, entity.op && entity.op.create, it.name, 'example_' + it.name)},
+        Content(`    ${litString(LANG, it.name)}: ${exampleValue(entity, entity.op && entity.op.create, it.name, 'example_' + it.name)},
 `)
       })
       Content(`}, nil)
@@ -164,6 +170,10 @@ fmt.Println(result.(sdk.Entity).Data()) // the created entity's record
 \`\`\`
 
 `)
+    }
+
+    if (entity === filer) {
+      ReadmeEntityFiles({ target, entity, lang: fileLang(model, entity, target) })
     }
   })
 })

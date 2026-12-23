@@ -40,13 +40,16 @@ import { inspect } from 'node:util'
 
 import { SDK, BaseFeature } from '..'
 import { hasFeature } from './feature/harness'
+import {
+  atHome, atPath, credential, extendedClient, keyed, schemeOf, slotIds, walk, UNKEYED,
+} from './utility/index'
 
 
 // Generated: the credential's wire placement is fixed when the SDK is built.
 const AUTH = ${JSON.stringify(auth)}
 
 const CANARY = {
-  apikey: 'CANARY-APIKEY-k9x2m7q4p1',
+  credential: 'CANARY-APIKEY-k9x2m7q4p1',
   secret: 'CANARY-SECRET-w3e8r5t2y6',
   header: 'CANARY-HEADER-z1x4c7v0b3',
   value: 'CANARY-VALUE-n5m8b2v9c4',
@@ -60,7 +63,7 @@ const FORMS: string[] = []
 for (const v of Object.values(CANARY)) {
   FORMS.push(v, Buffer.from(v).toString('base64'), encodeURIComponent(v))
 }
-FORMS.push(Buffer.from(CANARY.apikey + ':' + CANARY.secret).toString('base64'))
+FORMS.push(Buffer.from(CANARY.credential + ':' + CANARY.secret).toString('base64'))
 
 // The marker a body of bytes carries, short enough that inspect prints all of it.
 const CONTENT = 'CANARY-CONTENT-b7n3v9x1c5'
@@ -164,13 +167,15 @@ function response(status: number, data: any, headers?: Record<string, string>): 
   }
 }
 
-// A response of bytes under the type it declares, read into text.
+// A response of bytes under the type it declares, read into text, which
+// result.text keeps.
 function bytesResponse(status: number, type: string): any {
   const h: Record<string, string> = { 'content-type': type }
   return {
     status,
     statusText: status < 400 ? 'OK' : 'ERR',
-    body: RESPONSE,
+    // As fetch's: the body is a stream, and only the text holds the bytes.
+    body: new Blob([RESPONSE]).stream(),
     text: async () => RESPONSE,
     headers: {
       get(key: string) { return h[String(key).toLowerCase()] },
@@ -195,27 +200,29 @@ const SCENARIOS: Scenario[] = [
   }) },
   // The SDK's own error, its code quoting a registered value.
   { name: 'coded', respond: (_url: string, _fetchdef: any, ctx: any) => {
-    throw ctx.error('denied_' + CANARY.apikey, 'coded failure')
+    throw ctx.error('denied_' + CANARY.credential, 'coded failure')
   } },
   // fetch rejects a timed-out or aborted request with a DOMException, whose
   // message is a getter with no setter.
   { name: 'timeout', respond: (url: string) => {
-    throw new DOMException('timed out sending ' + CANARY.apikey + ' (URL was: "' + url + '")', 'TimeoutError')
+    throw new DOMException('timed out sending ' + CANARY.credential + ' (URL was: "' + url + '")', 'TimeoutError')
   } },
 ]
 
 
-// Offline, as every generated suite is: the test OPTION resolves a required
-// server variable to test-<name>, and installs no transport.
+// Offline, as every generated suite is: test mode resolves a required server
+// variable to test-<name>, and with the test feature off the scenario's own
+// transport answers.
 function offline(opts: any): any {
-  return { ...opts, test: { active: true } }
+  const off = hasFeature('test') ? { feature: { ...opts.feature, test: { active: false, ...opts.feature?.test } } } : {}
+  return { ...opts, ...off, test: { active: true } }
 }
 
 
 // A client the sweep cannot build leaves nothing swept: a harness error, not a leak.
 function construct(opts: any): any {
   try {
-    return new (SDK as any)(offline(opts))
+    return extendedClient(offline(opts))
   }
   catch (err: any) {
     throw new Error('clean harness: the client could not be constructed, so nothing was swept: ' +
@@ -224,7 +231,24 @@ function construct(opts: any): any {
 }
 
 
-function makeSdk(scenario: Scenario, sinks: Sink[], cleanopts?: any, extra?: any[], auth?: any): any {
+// The options the client's scheme binds, its credential's first.
+const KEYS: string[] = slotIds(schemeOf())
+
+// The values a sweep's client registers. Where the client takes no
+// credential, nothing else registers the credential canary the scenarios quote.
+const VALUES: string[] = [CANARY.value, ...(KEYS.length ? [] : [CANARY.credential])]
+
+// A signing scheme places no credential in the request: its signature is
+// written on the transport's own copy, which no diagnostic reads.
+const SIGNS = (() => {
+  const sdk = construct(credential(CANARY.credential, CANARY.secret))
+  const name = atHome(sdk.options()).auth?.scheme
+  return 'hmac' === (sdk._rootctx.config.schemes || []).find((s: any) => name === s.name)?.kind
+})()
+
+
+// Every diagnostic feature this SDK ships, on, each with a capturing sink.
+function diagnostics(sinks: Sink[]): any {
   const capture = (name: string) => (rec: any) => { sinks.push(...forms(name, rec)) }
   const feature: any = {}
   if (hasFeature('log')) {
@@ -234,16 +258,20 @@ function makeSdk(scenario: Scenario, sinks: Sink[], cleanopts?: any, extra?: any
     }
     feature.log = { active: true, logger }
   }
-  if (hasFeature('debug')) feature.debug = { active: true, onEntry: capture('debug') }
+  if (hasFeature('debug')) feature.debug = { active: true, trace: true, sink: capture('debug') }
   if (hasFeature('audit')) feature.audit = { active: true, sink: capture('audit') }
   if (hasFeature('telemetry')) feature.telemetry = { active: true, exporter: capture('telemetry') }
   if (hasFeature('cost')) feature.cost = { active: true, sink: capture('cost') }
   if (hasFeature('metrics')) feature.metrics = { active: true }
   if (hasFeature('clienttrack')) feature.clienttrack = { active: true }
+  return feature
+}
 
+
+function makeSdk(scenario: Scenario, sinks: Sink[], cleanopts?: any, extra?: any[], auth?: any): any {
+  const feature: any = diagnostics(sinks)
   const opts: any = {
-    apikey: CANARY.apikey,
-    secret: CANARY.secret,
+    ...credential(CANARY.credential, CANARY.secret),
     headers: { 'X-Custom-Token': CANARY.header },
     feature,
     extend: [new CaptureFeature(sinks), ...(extra || [])],
@@ -252,7 +280,7 @@ function makeSdk(scenario: Scenario, sinks: Sink[], cleanopts?: any, extra?: any
     },
   }
   // null builds the client with no clean block at all, as most callers do.
-  if (null !== cleanopts) opts.clean = { values: CANARY.value, ...(cleanopts || {}) }
+  if (null !== cleanopts) opts.clean = { values: VALUES, ...(cleanopts || {}) }
   if (null != auth) opts.auth = auth
   return construct(opts)
 }
@@ -264,7 +292,7 @@ type Target = { accessor: string, op: string, match: any }
 
 async function usableOp(): Promise<Target | null> {
   const plain = construct({
-    apikey: CANARY.apikey,
+    ...credential(CANARY.credential),
     utility: { fetcher: async () => response(200, { id: 'i1' }) },
   })
   const entities: Record<string, any> = plain._rootctx.config.entity || {}
@@ -298,7 +326,7 @@ async function usableOp(): Promise<Target | null> {
 // The first operation with a point that sends a raw body the model marks
 // binary, with every path parameter of that point filled in.
 function binaryOp(): (Target & { media: string }) | null {
-  const plain = construct({ apikey: CANARY.apikey })
+  const plain = construct(credential(CANARY.credential))
   const entities: Record<string, any> = plain._rootctx.config.entity || {}
   for (const m of Object.getOwnPropertyNames(Object.getPrototypeOf(plain)).sort()) {
     if (!/^[A-Z]/.test(m) || 'function' !== typeof plain[m]) { continue }
@@ -349,7 +377,7 @@ class StreamThrowFeature extends BaseFeature {
   active = true
   init() { }
   PreDone(this: any, ctx: any) {
-    ctx.result.stream = async function* () { throw new Error('stream saw ' + CANARY.apikey) }
+    ctx.result.stream = async function* () { throw new Error('stream saw ' + CANARY.credential) }
   }
 }
 
@@ -389,6 +417,160 @@ async function drive(sdk: any, target: Target, ctrl: any, sinks: Sink[], data?: 
 }
 
 
+// A capability URL: another origin's presigned address, with a marker in its
+// path and in a query value.
+const CAP_HOST = 'files.example.net'
+const CAP_PATH = 'CANARY-CAPPATH-r6t1y8u3i5'
+const CAP_SIG = 'CANARY-CAPSIG-o2p7a4s9d3'
+const CAPABILITY = 'https://' + CAP_HOST + '/' + CAP_PATH + '/object.bin?sig=' + CAP_SIG + '&x=1'
+
+const CAP_FORMS: string[] = []
+for (const v of [CAP_PATH, CAP_SIG]) {
+  CAP_FORMS.push(v, Buffer.from(v).toString('base64'), encodeURIComponent(v))
+}
+
+function capabilityLeaks(text: string): string[] {
+  return CAP_FORMS.filter((f) => text.includes(f))
+}
+
+
+type Slot = { accessor: string, slot: string, way: 'read' | 'write', match: any, media: string }
+
+// What a call on a point needs: a value for each path parameter and each
+// field its selector requires.
+function pointMatch(point: any): any {
+  const match: any = {}
+  for (const p of point?.args?.params || []) {
+    if ('string' === typeof p?.name) match[p.name] = 'p1'
+  }
+  for (const name of point?.select?.exist || []) {
+    match[name] = 'p1'
+  }
+  return match
+}
+
+
+// Every transfer this SDK can make, by its slots as the generator makes them:
+// a raw binary load is a read slot, by its action or ''; a raw binary write
+// is one by its action, and an unnamed one only beside an unnamed read. Any
+// other raw binary write is an operation's own body, or an upload session's append.
+function binarySlots(): Slot[] {
+  const plain = construct(credential(CANARY.credential))
+  const entities: Record<string, any> = plain._rootctx.config.entity || {}
+  const out: Slot[] = []
+  for (const m of Object.getOwnPropertyNames(Object.getPrototypeOf(plain)).sort()) {
+    if (!/^[A-Z]/.test(m) || 'function' !== typeof plain[m]) { continue }
+    let inst: any
+    try { inst = plain[m]() } catch (_e) { continue }
+    if (null == inst || 'string' !== typeof inst.name || null == entities[inst.name]) { continue }
+    const opdefs = entities[inst.name].op || {}
+    const unnamedRead = (opdefs.load?.points || []).some((point: any) =>
+      null == point?.select?.$action && 'raw' === point?.response?.kind && true === point.response.binary)
+    for (const op of ['load', 'update', 'patch', 'create']) {
+      for (const point of opdefs[op]?.points || []) {
+        const name = point?.select?.$action ?? ''
+        const read = 'load' === op && 'raw' === point?.response?.kind && true === point.response.binary
+        const write = 'load' !== op && 'raw' === point?.body?.kind && true === point.body.binary &&
+          ('' !== name || unnamedRead)
+        if (!read && !write) { continue }
+        out.push({ accessor: m, slot: name, way: read ? 'read' : 'write',
+          match: pointMatch(point), media: read ? point.response.media : point.body.media })
+      }
+    }
+  }
+  return out
+}
+
+
+// What the other origin answers once the redirect is followed.
+type Far = { name: string, answer: (url: string, slot: Slot) => any }
+
+// A response the platform's fetch would hand back from that origin.
+function farResponse(status: number, body: any, type: string, url: string): any {
+  const res = new Response(body, { status, headers: { 'content-type': type, 'content-location': url } })
+  Object.defineProperty(res, 'url', { value: url })
+  return res
+}
+
+const FAR: Far[] = [
+  { name: 'ok', answer: (url, slot) => 'read' === slot.way ?
+    farResponse(200, new Uint8Array(CONTENT_BYTES), slot.media, url) :
+    farResponse(200, JSON.stringify({ id: 'p1' }), 'application/json', url) },
+  { name: 'denied', answer: (url) =>
+    farResponse(403, JSON.stringify({ error: 'signature expired', url }), 'application/json', url) },
+  { name: 'transport', answer: (url) => {
+    throw new TypeError('fetch failed (URL was: "' + url + '")')
+  } },
+]
+
+
+// The platform's fetch, scripted: the API redirects every transfer to the
+// capability URL, and that origin answers as far does. The redirect is
+// followed only through the platform's own fetch, so it stands in for it.
+async function withFetch(far: Far, slot: Slot, hops: string[], fn: () => Promise<any>): Promise<any> {
+  const platform = globalThis.fetch
+  globalThis.fetch = (async (url: any, def: any) => {
+    const href = String(url)
+    hops.push(href)
+    if (!href.startsWith('https://' + CAP_HOST + '/')) {
+      const get = 'GET' === String(def?.method || 'GET').toUpperCase()
+      return new Response(null, { status: get ? 302 : 307, headers: { location: CAPABILITY } })
+    }
+    return far.answer(href, slot)
+  }) as any
+  try {
+    return await fn()
+  }
+  finally {
+    globalThis.fetch = platform
+  }
+}
+
+
+// A live client, as a transfer's redirect is followed only live; the other
+// origin is one a write may follow to when listed.
+function capabilitySdk(sinks: Sink[], listed: boolean, cleanopts?: any): any {
+  const feature: any = diagnostics(sinks)
+  feature.binary = { active: false, hosts: listed ? [CAP_HOST] : [] }
+  // Live, a signing scheme is refused without its feature.
+  if (SIGNS) feature.hmac = { active: true }
+  const opts: any = {
+    base: 'https://api.example.test',
+    ...credential(CANARY.credential, CANARY.secret),
+    feature,
+    extend: [new CaptureFeature(sinks)],
+    clean: { values: VALUES, ...(cleanopts || {}) },
+  }
+  return extendedClient(opts)
+}
+
+
+async function transfer(sdk: any, slot: Slot, ctrl: any, sinks: Sink[]) {
+  const held = ctrl.explain
+  const entity = sdk[slot.accessor]()
+  entity.data({ ...slot.match })
+  entity.match({ ...slot.match })
+  const handle = entity.binary('' === slot.slot ? undefined : slot.slot)
+  let out: any = undefined
+  let err: any = undefined
+  try {
+    out = 'read' === slot.way ? await handle.bytes(undefined, ctrl) :
+      await handle.put(new Uint8Array(CONTENT_BYTES), undefined, ctrl)
+  }
+  catch (e: any) {
+    err = e
+  }
+  if (undefined !== err) sinks.push(...forms('error', err))
+  if (undefined !== out) sinks.push(...forms('result', out))
+  sinks.push(...forms('match', entity.match()))
+  if (null != ctrl.explain) sinks.push(...forms('explain', ctrl.explain))
+  if (null != held && held !== ctrl.explain) sinks.push(...forms('explain:held', held))
+  sinks.push(...forms('sdk', sdk))
+  sinks.push({ name: 'sdk:spread', text: inspect({ ...sdk }, { depth: 6 }) })
+  return err
+}
+
+
 describe('clean', () => {
   test('no credential leaves the SDK in any form', async (t) => {
     const target = await usableOp()
@@ -424,10 +606,10 @@ describe('clean', () => {
 
     // A credential mistyped as an object is rejected by validation, whose
     // message quotes the value it rejected; with and without a clean block.
-    for (const cleanblock of [{ clean: { values: CANARY.value } }, {}]) {
+    for (const cleanblock of KEYS.length ? [{ clean: { values: [CANARY.value] } }, {}] : []) {
       let rejected: any = undefined
       try {
-        new (SDK as any)(offline({ apikey: { value: CANARY.apikey }, ...cleanblock }))
+        new (SDK as any)(atPath(offline({ ...credential({ value: CANARY.credential }), ...cleanblock })))
       }
       catch (e: any) {
         rejected = e
@@ -471,23 +653,23 @@ describe('clean', () => {
     // The generated config's own clean block is read beside the caller's,
     // and is not changed by it.
     const util: any = makeSdk(SCENARIOS[0], sinks).utility()
-    const cfgclean = { keys: 'zzsens', values: CANARY.config }
-    const built = util.makeOptions({ utility: util, config: { options: { clean: cfgclean } },
-      options: { clean: { values: CANARY.value } } })
-    const seeded = util.clean({ options: built }, 'config ' + CANARY.config + ' caller ' + CANARY.value)
+    const cfgclean = { keys: ['zzsens'], values: [CANARY.config] }
+    const built: any = { utility: util, config: { options: atPath({ clean: cfgclean }) },
+      options: atPath({ clean: { values: [CANARY.value] } }) }
+    built.options = util.makeOptions(built)
+    const seeded = util.clean(built, 'config ' + CANARY.config + ' caller ' + CANARY.value)
     sinks.push({ name: 'config-clean', text: seeded })
 
     // A feature's name is not a field name: only the sensitive names inside
-    // its settings register. An entity block, of per-entity settings or seeded
-    // records keyed by entity name and id, is not read at all, and nor are
-    // rbac's rules, keyed by entity and operation names.
-    const featured: any = construct({ apikey: CANARY.apikey, feature: {
+    // its settings register. Seeded records keyed by entity name and id are
+    // not read at all, and nor are rbac's rules, keyed by entity and operation names.
+    const featured: any = construct({ ...credential(CANARY.credential), feature: {
       zzsecrets: { active: false, kind: 'PLAINSETTING-q8w2e4r6' },
       zzfeat: { active: false, apitoken: 'FEATTOKEN-z9y8x7w6' },
       rbac: { active: false, rules: { 'zztoken.load': 'PLAINRULE-k7j5h3g1' } },
       test: { active: false, entity: { zztoken: { ZZTOKEN01: { note: 'PLAINRECORD-t5r3e1w9' } } } },
-    }, entity: { zztoken: { alias: { zzkey: 'PLAINALIAS-m2n4b6v8' } } } })
-    const fctx = { options: featured._options }
+    } })
+    const fctx = featured._rootctx
 
     // The raw path returns its failure rather than throwing it, a
     // DOMException's included.
@@ -498,6 +680,13 @@ describe('clean', () => {
     const raw = await makeSdk(SCENARIOS[3], sinks).direct({ path: 'raw' })
     ok(false === raw.ok && null != raw.err, 'a transport failure should fail direct()')
     sinks.push(...forms('direct', raw.err))
+
+    // The clean registry holds every credential in plain form, and is no option.
+    const held = atHome(construct(credential(CANARY.credential)).options())
+    const optsjson = JSON.stringify(held)
+    if (0 < KEYS.length) equal(walk(held, KEYS[0]), CANARY.credential)
+    deepStrictEqual(leaks(optsjson.replace(JSON.stringify(CANARY.credential), '')), [],
+      'options() carries a credential beyond the option the caller set: ' + optsjson)
 
     const leaked = sinks
       .map((s) => ({ name: s.name, found: leaks(s.text) }))
@@ -516,7 +705,7 @@ describe('clean', () => {
     const notfound = errors['notfound/throw']
     ok(null != notfound, 'the 404 scenario must throw')
     equal(notfound.status, 404)
-    if (!AUTH.suppressed) {
+    if (!AUTH.suppressed && !SIGNS) {
       const spec = notfound.spec || {}
       if ('query' === AUTH.where) {
         equal(header(spec.query, AUTH.name), MASK)
@@ -532,13 +721,12 @@ describe('clean', () => {
     equal(header(notfound.spec.headers, 'x-custom-token'), MASK)
 
     equal(seeded, 'config ' + MASK + ' caller ' + MASK)
-    deepStrictEqual(util.clean({ options: built }, { my_zzsens: 'x', other: 'y' }), { my_zzsens: MASK, other: 'y' })
-    deepStrictEqual(cfgclean, { keys: 'zzsens', values: CANARY.config })
+    deepStrictEqual(util.clean(built, { my_zzsens: 'x', other: 'y' }), { my_zzsens: MASK, other: 'y' })
+    deepStrictEqual(cfgclean, { keys: ['zzsens'], values: [CANARY.config] })
 
     equal(featured.utility().clean(fctx, 'kind PLAINSETTING-q8w2e4r6'), 'kind PLAINSETTING-q8w2e4r6')
     equal(featured.utility().clean(fctx, 'token FEATTOKEN-z9y8x7w6'), 'token ' + MASK)
     equal(featured.utility().clean(fctx, 'record PLAINRECORD-t5r3e1w9'), 'record PLAINRECORD-t5r3e1w9')
-    equal(featured.utility().clean(fctx, 'alias PLAINALIAS-m2n4b6v8'), 'alias PLAINALIAS-m2n4b6v8')
     equal(featured.utility().clean(fctx, 'rule PLAINRULE-k7j5h3g1'), 'rule PLAINRULE-k7j5h3g1')
 
     const coded = errors['coded/throw']
@@ -569,10 +757,10 @@ describe('clean', () => {
     const leaked = sinks.filter((s) => 0 < leaks(s.text).length)
     ok(0 < leaked.length, 'with clean off, nothing showed the canary: the sweep is blind')
 
-    if (!AUTH.suppressed) {
+    if (!AUTH.suppressed && !SIGNS) {
       const text = JSON.stringify(err.spec)
-      ok(text.includes(CANARY.apikey) ||
-        text.includes(Buffer.from(CANARY.apikey + ':' + CANARY.secret).toString('base64')),
+      ok(text.includes(CANARY.credential) ||
+        text.includes(Buffer.from(CANARY.credential + ':' + CANARY.secret).toString('base64')),
         'the raw spec should carry the credential when clean is off')
     }
   })
@@ -584,12 +772,20 @@ describe('clean', () => {
       return t.skip('no operation of this SDK sends a binary body; nothing to sweep')
     }
 
+    // A signer that hashes the body cannot read a stream, so the stream goes
+    // out on the scheme keyed pins, and is left out where the API declares none.
+    const pinned = keyed({})
+    const carriers = Object.keys(CARRIERS).filter((c) => 'stream' !== c || undefined !== pinned)
+    if (undefined === pinned) {
+      console.log('clean: content stream skipped: ' + UNKEYED)
+    }
+
     const sinks: Sink[] = []
     const sent: Record<string, any> = {}
     const errors: Record<string, any> = {}
     const explains: Record<string, any> = {}
 
-    for (const [carrier, make] of Object.entries(CARRIERS)) {
+    for (const carrier of carriers) {
       for (const scenario of SCENARIOS.slice(0, 4)) {
         for (const variant of [
           { name: 'throw', ctrl: () => ({}) },
@@ -602,9 +798,10 @@ describe('clean', () => {
             sent[key] = fetchdef.body
             return scenario.respond(url, fetchdef, ctx)
           } }
-          const sdk = makeSdk(seen, sinks)
+          const sdk = makeSdk(seen, sinks, undefined, undefined,
+            'stream' === carrier ? pinned.auth : undefined)
           const ctrl: any = variant.ctrl()
-          const err = await drive(sdk, target, ctrl, sinks, { $body: make() })
+          const err = await drive(sdk, target, ctrl, sinks, { $body: CARRIERS[carrier]() })
           if (null != err) errors[key] = err
           if (null != ctrl.explain) explains[key] = ctrl.explain
           sinks.push(...forms('sdk', sdk))
@@ -622,7 +819,7 @@ describe('clean', () => {
       leaked.map((l) => l.name + ' [' + l.found.join(', ') + ']').join('; '))
 
     // The request itself is untouched: what the transport was handed is the body.
-    for (const carrier of Object.keys(CARRIERS)) {
+    for (const carrier of carriers) {
       const body = sent[carrier + '/notfound/throw']
       ok(null != body, carrier + ': the transport was not handed a body')
       const text = 'string' === typeof body ? body : Buffer.from(
@@ -640,7 +837,9 @@ describe('clean', () => {
       deepStrictEqual(failed.spec.body, desc, carrier + ': the thrown spec')
       deepStrictEqual(explains[carrier + '/ok/explain']?.spec?.body, desc, carrier + ': the explain record')
     }
-    deepStrictEqual(errors['stream/notfound/throw']?.spec?.body, { binary$: 'stream', type: target.media })
+    if (carriers.includes('stream')) {
+      deepStrictEqual(errors['stream/notfound/throw']?.spec?.body, { binary$: 'stream', type: target.media })
+    }
   })
 
 
@@ -714,6 +913,72 @@ describe('clean', () => {
     ok(null != err, 'a response of bytes must fail the operation')
     const leaked = sinks.filter((s) => 0 < contentLeaks(s.text, RESPONSE).length)
     ok(0 < leaked.length, 'with clean off, nothing showed the response: the sweep is blind')
+  })
+
+  test('no capability URL leaves the SDK in any form', async (t) => {
+    const slots = binarySlots()
+    if (0 === slots.length) {
+      console.log('clean: capability skipped, this SDK declares no binary slot')
+      console.log('clean: capability swept 0 surface(s), 0 leak(s)')
+      return t.skip('no slot of this SDK moves bytes; nothing to sweep')
+    }
+
+    const sinks: Sink[] = []
+    const hops: string[] = []
+    const errors: Record<string, any> = {}
+
+    for (const slot of slots) {
+      // A write follows to another origin only where its host is listed.
+      for (const listed of 'write' === slot.way ? [true, false] : [false]) {
+        for (const far of FAR) {
+          for (const variant of [
+            { name: 'throw', ctrl: () => ({}) },
+            { name: 'explain', ctrl: () => ({ explain: {} }) },
+            { name: 'nothrow', ctrl: () => ({ throw: false, explain: {} }) },
+          ]) {
+            const key = slot.accessor + '/' + slot.way + '/' + slot.slot + '/' +
+              (listed ? 'listed' : 'unlisted') + '/' +
+              far.name + '/' + variant.name
+            const err = await withFetch(far, slot, hops, () =>
+              transfer(capabilitySdk(sinks, listed), slot, variant.ctrl(), sinks))
+            if (null != err) errors[key] = err
+          }
+        }
+      }
+    }
+
+    const leaked = sinks
+      .map((s) => ({ name: s.name, found: capabilityLeaks(s.text) }))
+      .filter((s) => 0 < s.found.length)
+
+    console.log('clean: capability swept ' + sinks.length + ' surface(s), ' + leaked.length + ' leak(s)')
+
+    equal(leaked.length, 0, 'a capability URL leaked through: ' +
+      leaked.map((l) => l.name + ' [' + l.found.join(', ') + ']').join('; '))
+
+    // The positive half: the redirect was followed, and what was refused says so.
+    ok(hops.some((h) => h === CAPABILITY), 'no transfer reached the other origin: the sweep followed nothing')
+    for (const slot of slots.filter((s) => 'write' === s.way)) {
+      const refused = errors[slot.accessor + '/write/' + slot.slot + '/unlisted/ok/throw']
+      equal(refused?.code, 'binary_redirect_refused', 'an unlisted write must refuse the redirect')
+    }
+  })
+
+
+  test('the sweep can see a capability URL: clean switched off shows it', async (t) => {
+    const slots = binarySlots()
+    if (0 === slots.length) {
+      return t.skip('no slot of this SDK moves bytes; nothing to sweep')
+    }
+
+    const sinks: Sink[] = []
+    const slot = slots[0]
+    const far = FAR.find((f) => 'transport' === f.name)!
+    const err = await withFetch(far, slot, [], () =>
+      transfer(capabilitySdk(sinks, true, { active: false }), slot, { explain: {} }, sinks))
+    ok(null != err, 'a transport failure at the other origin must fail the transfer')
+    const leaked = sinks.filter((s) => 0 < capabilityLeaks(s.text).length)
+    ok(0 < leaked.length, 'with clean off, nothing showed the capability URL: the sweep is blind')
   })
 })
 `

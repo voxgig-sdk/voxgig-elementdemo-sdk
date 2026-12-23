@@ -1,13 +1,16 @@
 
-import { cmp, each, Content, canonToType, File, isAuthActive, entityIdField, entityOps, bodyNote, listMatchArg, matchExampleItems, litString, requestExampleItems, entityClassName, entityCollection, featureDocs, fact, clientOptions, requiredItems } from '@voxgig/sdkgen'
-import { ReadmeRefFeatures } from '@voxgig/sdkgen'
+import { cmp, each, Content, codecTier, canonToType, File, isAuthActive, entityIdField, entityOps, bodyNote, listMatchArg, matchExampleItems, litString, requestExampleItems, entityClassName, entityCollection, featureDocs, fact, optionDocs, optionPath, requiredItems, serverVariableOption } from '@voxgig/sdkgen'
+import { ReadmeRefFeatures, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers } from '@voxgig/sdkgen'
 
 import {
   KIT,
   getModelPath,
 } from '@voxgig/apidef'
 
-import { exampleValue, goVarName } from './utility_go'
+import { exampleValue, goOptionRef, goVarName } from './utility_go'
+import { fileLang } from './fileexample_go'
+
+import { LANG } from './Language_go'
 
 
 const OP_SIGNATURES: Record<string, { sig: string, returns: string, desc: string }> = {
@@ -65,13 +68,13 @@ Complete API reference for the ${model.Name} ${target.title} SDK.
 
 `)
 
-    const OPTION_KIND: Record<string, string> = { string: 'string', map: 'map[string]any', list: '[]any' }
-    const optionRows = clientOptions(model)
-      .map((o: any) => '| `options["' + o.name + '"]` | `' + OPTION_KIND[o.kind] + '` | ' + o.desc + ' |\n').join('')
+    const listed = 0 === optionDocs(model).length ? '' :
+      ', listed under [Client options](#client-options)'
     const required = fact(model.main[KIT], 'server').filter((v: any) => v.required)
       .map((v: any) => '`' + v.name + '`')
-    const refusal = 0 === required.length ? '' : `
-Construction refuses \`options["server"]\` without a value for ${required.join(' or ')}:
+    const server = optionPath(model, serverVariableOption(model))
+    const refusal = 0 === required.length || null == server ? '' : `
+Construction refuses \`${goOptionRef(server)}\` without a value for ${required.join(' or ')}:
 it returns a nil client and an error whose code is \`server_var_required\`
 and whose message names the variable.
 `
@@ -86,9 +89,10 @@ ${refusal}
 
 | Name | Type | Description |
 | --- | --- | --- |
-| \`options\` | \`map[string]any\` | SDK configuration options. |
-${optionRows}
+| \`options\` | \`map[string]any\` | SDK configuration options${listed}. |
 `)
+
+    ReadmeRefServers({ target })
 
 
     Content(`
@@ -124,13 +128,15 @@ client := sdk.TestSDK(testopts, sdkopts)
     publishedEntities.map((ent: any) => {
       Content(`#### \`${ent.Name}(data map[string]any) ${model.const.Name}EntityBase\`
 
-Create a new \`${ent.Name}\` entity instance. Pass \`nil\` for no initial data.
+Create a new \`${ent.Name}\` entity instance. Pass \`nil\` for none.
+Its \`active\` member is an entity option; any other member starts the
+entity's match, such as a parent path parameter.
 
 `)
     })
 
 
-    Content(`#### \`OptionsMap() map[string]any\`
+    Content(`#### \`Options() map[string]any\`
 
 Return a deep copy of the current SDK options.
 
@@ -206,7 +212,7 @@ fmt.Println(${eVar}.GetName()) // "${ent.name}"
         each(fields, (field: any) => {
           const req = field.r ? 'Yes' : 'No'
           const desc = fact(model.main[KIT], 'field')[ent.name]?.[field.n]?.desc.cell ?? ''
-          Content(`| \`${field.n}\` | \`${canonToType(field.t, 'go').replace(/\|/g, '\\|')}\` | ${req} | ${desc} |
+          Content(`| \`${field.n}\` | \`${canonToType(field.t, LANG).replace(/\|/g, '\\|')}\` | ${req} | ${desc} |
 `)
         })
 
@@ -274,7 +280,7 @@ ${desc}
                 (a.name === idF ? 0 : 1) - (b.name === idF ? 0 : 1))
             const arg = 0 < matchItems.length
               ? `map[string]any{${matchItems.map((it: any) =>
-                `${litString('go', it.name)}: ${exampleValue(ent, ent.op && ent.op[opname], it.name,
+                `${litString(LANG, it.name)}: ${exampleValue(ent, ent.op && ent.op[opname], it.name,
                   it.name === idF ? ent.name + '_id' : it.name)}`).join(', ')}}`
               : 'nil'
             Content(`\`\`\`go
@@ -289,7 +295,7 @@ fmt.Println(result.(sdk.Entity).Data())
           }
           else if ('list' === opname) {
             Content(`\`\`\`go
-results, err := client.${ent.Name}(nil).List(${listMatchArg('go', ent)}, nil)
+results, err := client.${ent.Name}(nil).List(${listMatchArg(LANG, ent)}, nil)
 if err != nil {
     panic(err)
 }
@@ -312,7 +318,7 @@ for _, item := range results.([]any) {
 result, err := client.${ent.Name}(nil).Create(map[string]any{
 `)
             createItems.map((it: any) => {
-              Content(`    ${litString('go', it.name)}: ${exampleValue(ent, ent.op && ent.op.create, it.name, 'example_' + it.name)},
+              Content(`    ${litString(LANG, it.name)}: ${exampleValue(ent, ent.op && ent.op.create, it.name, 'example_' + it.name)},
 `)
             })
             Content(`}, nil)
@@ -333,7 +339,7 @@ fmt.Println(result.(sdk.Entity).Data())
               .sort((a: any, b: any) =>
                 (a.name === idF ? 0 : 1) - (b.name === idF ? 0 : 1))
             const updateLines = updateItems.map((it: any) =>
-              `    ${litString('go', it.name)}: ${exampleValue(ent, ent.op && ent.op[opname], it.name,
+              `    ${litString(LANG, it.name)}: ${exampleValue(ent, ent.op && ent.op[opname], it.name,
                 it.name === idF ? ent.name + '_id' : it.name)},\n`).join('')
 
             Content(`\`\`\`go
@@ -351,14 +357,19 @@ fmt.Println(result.(sdk.Entity).Data())
 
           if ('create' === opname || 'update' === opname || 'patch' === opname) {
             const note = bodyNote(ent.op[opname], {
+              tier: codecTier(target),
               values: 'a `[]byte`, a `string` or an `io.Reader`',
               once: 'an `io.Reader`',
+              source: 'a source made by `client.Binary.Bytes(data, map[string]any{"name": name, "type": mediaType})`',
+              feature: featureDocs(model, target).some((f: any) => 'binary' === f.name),
             })
             if ('' !== note) Content(note)
           }
         })
       }
 
+
+      ReadmeRefFiles({ target, entity: ent, lang: fileLang(model, ent, target) })
 
       Content(`### Common Methods
 
@@ -392,6 +403,8 @@ Return the entity name.
 `)
     })
 
+
+    ReadmeRefOptions({ target })
 
     const activeFeatures = featureDocs(model, target)
     if (activeFeatures.length > 0) {

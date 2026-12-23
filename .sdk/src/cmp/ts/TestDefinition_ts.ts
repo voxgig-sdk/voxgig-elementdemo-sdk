@@ -1,5 +1,7 @@
 import { cmp, File, Content, definitionPlan } from '@voxgig/sdkgen'
 
+import { parsedJson } from './utility_ts'
+
 
 // Every operation checked against the API definition, offline, in the SDK's
 // own suite: see test/definition-runner.
@@ -11,6 +13,7 @@ const TestDefinition = cmp(function TestDefinition(props: any) {
 import { SDK } from '..'
 import { runDefinitionPoint } from './definition-runner'
 import { isControlSkipped } from './utility'
+import { atPath } from './utility/index'
 
 
 // Generated from the API definition, not from the model this SDK was built
@@ -18,7 +21,7 @@ import { isControlSkipped } from './utility'
 // scheme names, and the definition's own response example.
 // A JSON string, not an array literal: tsc types a literal as the union of its
 // elements, and past about a thousand routes fails with TS2590.
-const PLAN: any[] = JSON.parse(${JSON.stringify(JSON.stringify(plan))})
+const PLAN: any[] = ${parsedJson(plan)}
 
 
 describe('definition', () => {
@@ -29,7 +32,7 @@ describe('definition', () => {
         t.skip(control.reason || 'skipped via sdk-test-control.json')
         return
       }
-      await runDefinitionPoint(SDK, point)
+      await runDefinitionPoint(SDK, point, atPath)
     })
   }
 })

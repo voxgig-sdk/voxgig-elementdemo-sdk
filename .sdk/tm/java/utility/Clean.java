@@ -23,6 +23,8 @@ import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
+import JAVAPACKAGE.core.BinarySource;
+import JAVAPACKAGE.core.BinarySourceBase;
 import JAVAPACKAGE.core.Context;
 import JAVAPACKAGE.core.Entity;
 import JAVAPACKAGE.core.Helpers;
@@ -40,8 +42,8 @@ import JAVAPACKAGE.utility.struct.Struct;
 // sensitive KEY name is masked whatever it holds. Inside the pipeline data
 // stays raw, so a hook can still read the header it must add to.
 //
-// The configuration is the derived block MakeOptions builds
-// (`options.__derived__.clean`): active, keys, values, mask, hint, min. It
+// The configuration is the registry MakeOptions builds beside the options
+// (`ctx.cleancfg`): active, keys, values, mask, hint, min. It
 // is a map so the registry can grow after construction - the auth step and
 // the features register what they handle later.
 @SuppressWarnings({"unchecked"})
@@ -74,18 +76,26 @@ final class Clean {
 
   private Clean() {}
 
-  // A context without options (makeError is reached with a bare one) falls
-  // back to the schema defaults, so nothing leaves raw for want of a
-  // constructor.
+  static final List<String> SETTINGS = List.of("active", "keys", "values", "mask", "hint", "min");
+
+  // Each clean setting's default: the table's where the spec holds a type, else the spec's.
+  static Map<String, Object> cleanDefaults() {
+    Map<String, Object> out = new LinkedHashMap<>();
+    for (String key : SETTINGS) {
+      JAVAPACKAGE.core.OptionEntry entry = Option.OPTION.get("clean." + key);
+      out.put(key, null != entry && null != entry.dflt() ? Struct.clone(entry.dflt())
+          : Option.walk(Schema.optspec(), Option.path("clean." + key)));
+    }
+    return out;
+  }
+
+  // A context without a registry (makeError is reached with a bare one)
+  // still masks by the defaults.
   static Map<String, Object> cleanConfig(Context ctx) {
-    Object derived = null;
-    if (ctx != null && ctx.options != null) {
-      derived = Struct.getpath(ctx.options, List.of("__derived__", "clean"));
+    if (ctx != null && ctx.cleancfg != null) {
+      return ctx.cleancfg;
     }
-    if (derived instanceof Map) {
-      return (Map<String, Object>) derived;
-    }
-    return makeCleanConfig(Helpers.toMapAny(Schema.optspec().get("clean")));
+    return makeCleanConfig(cleanDefaults());
   }
 
   static Map<String, Object> makeCleanConfig(Map<String, Object> cleanopts) {
@@ -94,7 +104,7 @@ final class Clean {
     // the options: each read sees the list the last registration put.
     Map<String, Object> cfg = new ConcurrentHashMap<>();
     cfg.put("active", !Boolean.FALSE.equals(opts.get("active")));
-    cfg.put("keys", splitkeys(opts.get("keys")));
+    cfg.put("keys", cleanKeys(opts.get("keys")));
     cfg.put("values", new ArrayList<String>());
     cfg.put("mask", opts.get("mask") instanceof String ? opts.get("mask") : DEFAULT_MASK);
     cfg.put("hint", count(opts.get("hint"), 0));
@@ -106,9 +116,9 @@ final class Clean {
     return String.valueOf(key).toLowerCase(Locale.ROOT).replace("-", "").replace("_", "");
   }
 
-  private static List<String> splitkeys(Object keys) {
+  private static List<String> cleanKeys(Object keys) {
     List<String> out = new ArrayList<>();
-    for (String k : String.valueOf(keys == null ? "" : keys).split("\\s*,\\s*")) {
+    for (String k : cleanValues(keys)) {
       String nk = normkey(k);
       if (!"".equals(nk)) {
         out.add(nk);
@@ -117,9 +127,8 @@ final class Clean {
     return out;
   }
 
-  // The comma-separated literal values a caller registers; a list is taken
-  // as-is for a caller that has one.
-  static List<String> splitvalues(Object values) {
+  // The strings a list setting holds; anything else holds none.
+  static List<String> cleanValues(Object values) {
     List<String> out = new ArrayList<>();
     if (values instanceof List) {
       for (Object v : (List<Object>) values) {
@@ -127,41 +136,20 @@ final class Clean {
           out.add((String) v);
         }
       }
-      return out;
-    }
-    for (String v : String.valueOf(values == null ? "" : values).split("\\s*,\\s*")) {
-      if (!"".equals(v)) {
-        out.add(v);
-      }
     }
     return out;
   }
 
-  // The spec carries numbers as strings, so every target reads it alike.
+  // A count is a whole number, not below zero; anything else is the default.
   private static int count(Object val, int dflt) {
-    if (val == null) {
+    if (!(val instanceof Number n)) {
       return dflt;
     }
-    double d;
-    if (val instanceof Number) {
-      d = ((Number) val).doubleValue();
-    }
-    else {
-      String s = String.valueOf(val).trim();
-      if ("".equals(s)) {
-        return 0;
-      }
-      try {
-        d = Double.parseDouble(s);
-      }
-      catch (NumberFormatException e) {
-        return dflt;
-      }
-    }
-    if (Double.isNaN(d) || Double.isInfinite(d) || d < 0) {
+    double d = n.doubleValue();
+    if (Double.isNaN(d) || Double.isInfinite(d) || d != Math.rint(d) || d < 0 || d > Integer.MAX_VALUE) {
       return dflt;
     }
-    return (int) Math.floor(d);
+    return (int) d;
   }
 
   private static boolean active(Map<String, Object> cfg) {
@@ -273,6 +261,11 @@ final class Clean {
         addSensitive(cfg, "test".equals(key) ? plain(val, null) : val, under, 1, seen);
       }
     }
+  }
+
+  // A credential by its record: every scalar it holds, whatever its key.
+  static void addSecret(Map<String, Object> cfg, Object val) {
+    addSensitive(cfg, val, true, 0, new IdentityHashMap<>());
   }
 
   private static Object plain(Object block, String name) {
@@ -409,19 +402,45 @@ final class Clean {
     if ("raw".equals(Struct.getprop(body, "kind"))
         && Boolean.TRUE.equals(Struct.getprop(body, "binary"))) {
       Object media = Struct.getprop(body, "media");
+      Object raw = ctx.sources == null ? null : ctx.sources.get(Media.RAW_BODY);
+      if (raw == null && ctx.reqdata != null) {
+        raw = ctx.reqdata.get(Media.RAW_BODY);
+      }
       addBody(bodies, cfg, media instanceof String ? (String) media : null, true,
-          ctx.spec == null ? null : ctx.spec.body,
-          ctx.reqdata == null ? null : ctx.reqdata.get(Media.RAW_BODY));
+          ctx.spec == null ? null : ctx.spec.body, raw,
+          raw instanceof BinarySource ? ((BinarySource) raw).data : null);
+    }
+
+    // An encoded multipart body, and a form body that carries a file.
+    Object kind = Struct.getprop(body, "kind");
+    if ("multipart".equals(kind) || ("form".equals(kind) && hasFile(body))) {
+      String type = Response.headerValue(ctx.spec == null ? null : ctx.spec.headers,
+          "content-type");
+      addBody(bodies, cfg, type.isEmpty() ? null : type, true,
+          ctx.spec == null ? null : ctx.spec.body);
     }
 
     if (ctx.response != null) {
       String type = Response.headerValue(ctx.response.headers, "content-type");
       if (Response.isBinaryResponse(ctx.point, type)) {
-        addBody(bodies, cfg, type.isEmpty() ? null : type, false, ctx.response.body);
+        addBody(bodies, cfg, type.isEmpty() ? null : type, false, ctx.response.body,
+            ctx.result == null ? null : ctx.result.text);
       }
     }
 
     return bodies;
+  }
+
+  private static boolean hasFile(Object body) {
+    Object fields = Struct.getprop(body, "fields");
+    if (fields instanceof List) {
+      for (Object field : (List<?>) fields) {
+        if (Boolean.TRUE.equals(Struct.getprop(field, "binary"))) {
+          return true;
+        }
+      }
+    }
+    return false;
   }
 
   private static void addBody(List<BinaryBody> bodies, Map<String, Object> cfg, String type,
@@ -514,6 +533,13 @@ final class Clean {
 
     if (sensitive(cfg, key)) {
       return mask(cfg);
+    }
+
+    if (val instanceof BinarySourceBase) {
+      return ((BinarySourceBase) val).describe();
+    }
+    if (val instanceof BodyPlan) {
+      return ((BodyPlan) val).describe();
     }
 
     Object desc = describeBinary(val, bin);
@@ -688,9 +714,38 @@ final class Clean {
     }
     Map<String, Object> cleaned = Helpers.toMapAny(clean(ctx, explain));
     if (cleaned != null && cleaned != explain) {
+      Map<String, Object> live = Helpers.toMapAny(explain.get("fetchdef"));
+      Map<String, Object> copied = Helpers.toMapAny(cleaned.get("fetchdef"));
+      if (live != null && copied != null) {
+        cleaned.put("fetchdef", sentFetchdef(copied, live));
+      }
       explain.clear();
       explain.putAll(cleaned);
     }
+  }
+
+  // The body is serialised here, where clean cannot mask a field by its name,
+  // so only its size is kept; explain.spec.body holds the payload. A record
+  // cleaned before has no body left, and keeps the size it was given.
+  private static Map<String, Object> sentFetchdef(
+      Map<String, Object> cleaned, Map<String, Object> live) {
+    Map<String, Object> fetchdef = new LinkedHashMap<>();
+    for (String key : new String[] {"url", "method", "headers"}) {
+      if (cleaned.containsKey(key)) {
+        fetchdef.put(key, cleaned.get(key));
+      }
+    }
+    Object body = live.get("body");
+    if (body instanceof String) {
+      fetchdef.put("bodySize", ((String) body).length());
+    }
+    else if (body instanceof byte[]) {
+      fetchdef.put("bodySize", ((byte[]) body).length);
+    }
+    else if (live.containsKey("bodySize")) {
+      fetchdef.put("bodySize", live.get("bodySize"));
+    }
+    return fetchdef;
   }
 
   // Whether a named value is a secret: by its name, or by a registered value

@@ -1,18 +1,37 @@
 
-import { cmp, Content, isAuthActive, entityIdField, pickExampleEntity, requiredItems, javaMapOf, matchExampleItems, javaMapItems, requestExampleItems, envLocalAt, cdTarget, fact, directRoute } from '@voxgig/sdkgen'
+import { cmp, Content, isAuthActive, entityIdField, pickExampleEntity, requiredItems, matchExampleItems, requestExampleItems, envLocalAt, cdTarget, fact, directRoute, stringLiteral, credentialIds, optionPairs, optionPath } from '@voxgig/sdkgen'
 
 import {
   KIT,
   getModelPath,
 } from '@voxgig/apidef'
 
-import { javaVarName, javaLit } from './utility_java'
+import { javaVarName, javaLit, javaOptionPuts } from './utility_java'
+
+import { LANG, javaMapItems, javaMapOf } from './Language_java'
+
+const lit = (text: any): string => stringLiteral(LANG, String(text))
+
 
 
 const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
   const { target, ctx$: { model } } = props
   const dx = directRoute(model)
+
   const ENVVAR = fact(model.main[KIT], 'env')
+  // A required credential, read as the quick start reads it. Map.of refuses
+  // the null an unset variable reads as, so a block holding one is a map.
+  const required: string[] = fact(model.main[KIT], 'auth').credential
+  const [credId, secretId] = credentialIds(model)
+  const fetchOptions = optionPairs(model, [
+    ...[[credId, ENVVAR.apikey], [secretId, ENVVAR.secret]]
+      .filter(([id]) => null != id && required.includes(optionPath(model, id) as string))
+      .map(([id, env]) => [id, `System.getenv("${env}")`] as [string, any]),
+    ['base', '"http://localhost:8080"'],
+    ['system.fetch', 'mockFetch'],
+  ])
+  const fetchPuts = javaOptionPuts(fetchOptions, 'options', ['options', 'client', 'mockFetch'],
+    (block) => !JSON.stringify(block).includes('System.getenv('))
 
   const SDK = model.const.Name + 'SDK'
 
@@ -85,9 +104,9 @@ For endpoints not covered by entity methods:
 
 \`\`\`java
 Map<String, Object> result = client.direct(Map.of(
-    "path", "${dx.path}",
+    "path", ${lit(dx.path)},
     "method", "${dx.method}",
-    "params", Map.of("${dx.param}", "example")));
+    "params", Map.of(${lit(dx.param)}, "example")));
 
 if (Boolean.TRUE.equals(result.get("ok"))) {
     System.out.println(result.get("status"));  // 200
@@ -106,9 +125,9 @@ else {
 \`\`\`java
 // prepare() returns the fetch definition and raises on error.
 Map<String, Object> fetchdef = client.prepare(Map.of(
-    "path", "${dx.path}",
+    "path", ${lit(dx.path)},
     "method", "${dx.method}",
-    "params", Map.of("${dx.param}", "example")));
+    "params", Map.of(${lit(dx.param)}, "example")));
 
 System.out.println(fetchdef.get("url"));
 System.out.println(fetchdef.get("method"));
@@ -142,9 +161,7 @@ java.util.function.BiFunction<String, Map<String, Object>, Object> mockFetch =
     };
 
 Map<String, Object> options = new java.util.LinkedHashMap<>();
-options.put("base", "http://localhost:8080");
-options.put("system", Map.of("fetch", mockFetch));
-${SDK} client = new ${SDK}(options);
+${fetchPuts}${SDK} client = new ${SDK}(options);
 \`\`\`
 
 ### Run live tests

@@ -1,15 +1,19 @@
 # Elementdemo SDK utility: make_url
 
 from __future__ import annotations
+from typing import TYPE_CHECKING, Any
 import re
 
 from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
+
+if TYPE_CHECKING:
+    from projectname_sdk.core.context import ElementdemoContext
 
 
 _PLACEHOLDER = re.compile(r"\{[^{}/]+\}")
 
 
-def make_url_util(ctx):
+def make_url_util(ctx: ElementdemoContext) -> tuple[str, Exception | None]:
     spec = ctx.spec
     result = ctx.result
 
@@ -21,7 +25,7 @@ def make_url_util(ctx):
             "Expected context result property to be defined.")
 
     url = vs.join([spec.base, spec.prefix, spec.path, spec.suffix], "/", True)
-    resmatch = {}
+    resmatch: dict[str, Any] = {}
 
     # Sent with the request, never recorded as the entity's match.
     authquery = getattr(spec, "authquery", None) or []
@@ -69,12 +73,42 @@ def make_url_util(ctx):
             key = item[0]
             val = item[1]
             if val is not None and isinstance(key, str):
-                val_str = val if isinstance(val, str) else str(val)
-                url += qsep + vs.escurl(key) + "=" + vs.escurl(val_str)
-                qsep = "&"
+                for pair in _query_pairs(ctx, key, val):
+                    url += qsep + pair
+                    qsep = "&"
                 if key not in authquery:
                     resmatch[key] = val
 
     result.resmatch = resmatch
 
     return url, None
+
+
+_QUERY_DELIMITER = {
+    "spaceDelimited": "%20", "pipeDelimited": "%7C", "tabDelimited": "%09",
+}
+
+
+def _esc(val: Any) -> str:
+    return str(vs.escurl(val if isinstance(val, str) else str(val)))
+
+
+# A query value as its parameter's style and explode send it, where OpenAPI's
+# default is form and exploded. An empty list or map sends nothing.
+def _query_pairs(ctx: ElementdemoContext, key: str, val: Any) -> list[str]:
+    if not vs.islist(val) and not vs.ismap(val):
+        return [_esc(key) + "=" + _esc(val)]
+    args = vs.getpath(ctx.point, "args.query") if ctx.point is not None else None
+    args = args if isinstance(args, list) else []
+    arg = next((a for a in args if isinstance(a, dict) and key == a.get("orig")), None) or \
+        next((a for a in args if isinstance(a, dict) and key == a.get("name")), None) or {}
+    style_val = arg.get("style")
+    style = style_val if isinstance(style_val, str) else "form"
+    explode = arg.get("explode") if isinstance(arg.get("explode"), bool) else "form" == style
+    entries = vs.items(val) or []
+    if vs.ismap(val) and "deepObject" == style:
+        return [_esc(key + "[" + k + "]") + "=" + _esc(v) for k, v in entries]
+    if explode:
+        return [_esc(key if vs.islist(val) else k) + "=" + _esc(v) for k, v in entries]
+    parts = [p for k, v in entries for p in ([_esc(v)] if vs.islist(val) else [_esc(k), _esc(v)])]
+    return [_esc(key) + "=" + _QUERY_DELIMITER.get(style, ",").join(parts)] if parts else []

@@ -2,6 +2,7 @@ package utility
 
 import (
 	"reflect"
+	"strings"
 
 	vs "github.com/voxgig/struct"
 
@@ -22,12 +23,11 @@ func makeSpecUtil(ctx *core.Context) (*core.Spec, error) {
 	}
 
 	point := ctx.Point
-	options := ctx.Options
 	utility := ctx.Utility
 
-	base, _ := vs.GetProp(options, "base").(string)
-	prefix, _ := vs.GetProp(options, "prefix").(string)
-	suffix, _ := vs.GetProp(options, "suffix").(string)
+	base, _ := core.Option(ctx, core.OPTION["base"]).(string)
+	prefix, _ := core.Option(ctx, core.OPTION["path.prefix"]).(string)
+	suffix, _ := core.Option(ctx, core.OPTION["path.suffix"]).(string)
 
 	var parts []any
 	if p := vs.GetProp(point, "parts"); p != nil {
@@ -46,17 +46,39 @@ func makeSpecUtil(ctx *core.Context) (*core.Spec, error) {
 
 	ctx.Spec.Method = utility.PrepareMethod(ctx)
 
-	allowMethodVal := vs.GetPath(options, []any{"allow", "method"})
-	allowMethod, _ := allowMethodVal.(string)
-	if !core.Allowed(allowMethodVal, ctx.Spec.Method) {
+	if !core.Allows(core.Option(ctx, core.DERIVED.AllowMethod), ctx.Spec.Method) {
+		allowMethod := core.AllowText(core.Option(ctx, core.OPTION["allow.method"]))
 		return nil, ctx.MakeError("spec_method_allow",
 			"Method \""+ctx.Spec.Method+
-				"\" not allowed by SDK option allow.method value: \""+allowMethod+"\"")
+				"\" not allowed by SDK option "+core.OptionPath("allow.method")+" value: \""+allowMethod+"\"")
 	}
 
 	ctx.Spec.Params = utility.PrepareParams(ctx)
 	ctx.Spec.Query = utility.PrepareQuery(ctx)
 	ctx.Spec.Headers = utility.PrepareHeaders(ctx)
+
+	// A call's accept names one declared response type, and wins over the client's.
+	if ctx.Ctrl != nil && "" != ctx.Ctrl.Accept {
+		accept := chosenMedia(point, ctx.Ctrl.Accept)
+		if "" == accept {
+			declared := strings.Join(declaredMedia(point), ", ")
+			if "" == declared {
+				declared = "none"
+			}
+			return nil, ctx.MakeError("spec_accept_undeclared",
+				"Accept \""+ctx.Ctrl.Accept+"\" is not a response type operation \""+
+					ctx.Op.Name+"\" declares (declared: "+declared+").")
+		}
+		for key := range ctx.Spec.Headers {
+			if "accept" == strings.ToLower(key) {
+				delete(ctx.Spec.Headers, key)
+			}
+		}
+		if nil == ctx.Spec.Headers {
+			ctx.Spec.Headers = map[string]any{}
+		}
+		ctx.Spec.Headers["accept"] = accept
+	}
 
 	kind, _ := vs.GetProp(point, "kind").(string)
 

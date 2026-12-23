@@ -12,7 +12,7 @@ main: kit: feature: idempotency: {
 
   config: {
     options: {
-      active: false
+      active: *false | boolean
       header: 'Idempotency-Key'
       methods: ['POST', 'PUT', 'PATCH', 'DELETE']
       ops: ['create', 'update', 'remove']
@@ -28,4 +28,12 @@ main: kit: feature: idempotency: {
 main: kit: feature: idempotency: config: optspec: {
   # supplies the idempotency key
   keygen: '`$FUNCTION`'
+}
+
+
+main: kit: feature: idempotency: option: {
+  header: desc: 'The header that carries the key.'
+  methods: desc: 'The HTTP methods treated as mutating.'
+  ops: desc: 'The operations treated as mutating.'
+  keygen: desc: 'A function that makes a key, in place of a random one.'
 }

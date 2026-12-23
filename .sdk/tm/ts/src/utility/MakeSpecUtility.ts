@@ -1,7 +1,8 @@
 
 import { Context, Spec } from '../types'
 
-import { allowed } from './PrepareMethodUtility'
+import { chosenMedia, declaredMedia } from './MediaUtility'
+import { DERIVED, OPTION, allows, option } from './OptionUtility'
 
 
 function makeSpec(ctx: Context): Spec | Error {
@@ -15,7 +16,6 @@ function makeSpec(ctx: Context): Spec | Error {
   }
 
   const point = ctx.point
-  const options = ctx.options
   const utility = ctx.utility
 
   const prepareMethod = utility.prepareMethod
@@ -27,23 +27,38 @@ function makeSpec(ctx: Context): Spec | Error {
   const prepareAuth = utility.prepareAuth
 
   ctx.spec = new Spec({
-    base: options.base, // string, URL endpoint base prefix,
-    prefix: options.prefix,
+    base: option(ctx, OPTION.base), // string, URL endpoint base prefix,
+    prefix: option(ctx, OPTION['path.prefix']),
     parts: point.parts,
-    suffix: options.suffix,
+    suffix: option(ctx, OPTION['path.suffix']),
     step: 'start',
   })
 
   ctx.spec.method = prepareMethod(ctx)
 
-  if (!allowed(options.allow.method, ctx.spec.method)) {
+  if (!allows(option(ctx, DERIVED.allowmethod), ctx.spec.method)) {
     return ctx.error('spec_method_allow', 'Method "' + ctx.spec.method +
-      '" not allowed by SDK option allow.method value: "' + options.allow.method + '"')
+      '" not allowed by SDK option ' + OPTION['allow.method'].path + ' value: "' +
+      option(ctx, OPTION['allow.method']) + '"')
   }
 
   ctx.spec.params = prepareParams(ctx)
   ctx.spec.query = prepareQuery(ctx)
   ctx.spec.headers = prepareHeaders(ctx)
+
+  // A call's accept names one declared response type, and wins over the client's.
+  if (null != ctx.ctrl.accept) {
+    const accept = chosenMedia(point, ctx.ctrl.accept)
+    if (null == accept) {
+      return ctx.error('spec_accept_undeclared', 'Accept "' + ctx.ctrl.accept +
+        '" is not a response type operation "' + ctx.op.name + '" declares (declared: ' +
+        (declaredMedia(point).join(', ') || 'none') + ').')
+    }
+    for (const key of Object.keys(ctx.spec.headers)) {
+      if ('accept' === key.toLowerCase()) delete ctx.spec.headers[key]
+    }
+    ctx.spec.headers.accept = accept
+  }
 
   if ('graphql' === (point as any).kind) {
     ctx.spec.body = utility.graphqlBody(ctx)

@@ -16,8 +16,10 @@ import type {
 
 // #TypeImports
 
+// #BinaryImport
 
-class EntyClass extends ProjectNameEntityBase<EntityDataType> {
+
+class EntyClass extends ProjectNameEntityBase<EntityDataType, EntityMatchType> {
 
   constructor(client: ProjectNameSDK, entopts: any) {
     super(client, entopts)
@@ -30,6 +32,10 @@ class EntyClass extends ProjectNameEntityBase<EntityDataType> {
   make(this: EntyClass) {
     return new EntyClass(this._client, this.entopts())
   }
+
+  // #BinarySlot
+
+  // #SessionDriver
 
 
   // #LoadOp

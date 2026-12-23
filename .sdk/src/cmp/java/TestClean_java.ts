@@ -41,11 +41,13 @@ function render(jp: string, sdk: string, auth: {
   return `package ${jp}.sdktest;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import java.io.ByteArrayInputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.io.PrintWriter;
 import java.io.StringWriter;
@@ -53,8 +55,18 @@ import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
+import java.net.Authenticator;
+import java.net.CookieHandler;
+import java.net.ProxySelector;
+import java.net.URI;
 import java.net.URLEncoder;
+import java.net.http.HttpClient;
+import java.net.http.HttpHeaders;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
@@ -66,8 +78,12 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.NoSuchElementException;
+import java.util.Optional;
 import java.util.TreeMap;
 import java.util.TreeSet;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Executor;
+import java.util.concurrent.Flow;
 import java.util.function.BiFunction;
 import java.util.function.Consumer;
 import java.util.function.Function;
@@ -76,6 +92,10 @@ import java.util.logging.Handler;
 import java.util.logging.Level;
 import java.util.logging.LogRecord;
 import java.util.logging.Logger;
+
+import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLParameters;
+import javax.net.ssl.SSLSession;
 
 import org.junit.jupiter.api.Test;
 
@@ -99,12 +119,24 @@ public class CleanTest {
   static final String AUTH_NAME = ${JSON.stringify(auth.name)};
   static final boolean AUTH_BASIC = ${auth.basic};
 
-  static final String CANARY_APIKEY = "CANARY-APIKEY-k9x2m7q4p1";
+  static final String CANARY_CREDENTIAL = "CANARY-APIKEY-k9x2m7q4p1";
   static final String CANARY_SECRET = "CANARY-SECRET-w3e8r5t2y6";
   static final String CANARY_HEADER = "CANARY-HEADER-z1x4c7v0b3";
   static final String CANARY_VALUE = "CANARY-VALUE-n5m8b2v9c4";
 
+  // The options the client's scheme binds, its credential's first.
+  static final List<String> KEYS = RunnerSupport.slotIds(RunnerSupport.schemeOf(null));
+
+  // The values a sweep's client registers. Where the client takes no
+  // credential, nothing else registers the credential canary the scenarios quote.
+  static final List<Object> VALUES = KEYS.isEmpty()
+      ? List.of(CANARY_VALUE, CANARY_CREDENTIAL) : List.of(CANARY_VALUE);
+
   static final String MASK = "[redacted]";
+
+  // A signing scheme places no credential in the request: its signature is
+  // written on the transport's own copy, which no diagnostic reads.
+  static final boolean SIGNS = RunnerSupport.signs(new LinkedHashMap<>());
 
   static final String NO_OP =
       "no operation of this SDK completes against a plain 200; nothing to sweep";
@@ -119,12 +151,12 @@ public class CleanTest {
   static final List<String> FORMS = new ArrayList<>();
 
   static {
-    for (String v : List.of(CANARY_APIKEY, CANARY_SECRET, CANARY_HEADER, CANARY_VALUE)) {
+    for (String v : List.of(CANARY_CREDENTIAL, CANARY_SECRET, CANARY_HEADER, CANARY_VALUE)) {
       FORMS.add(v);
       FORMS.add(base64(v));
       FORMS.add(URLEncoder.encode(v, StandardCharsets.UTF_8));
     }
-    FORMS.add(base64(CANARY_APIKEY + ":" + CANARY_SECRET));
+    FORMS.add(base64(CANARY_CREDENTIAL + ":" + CANARY_SECRET));
   }
 
   static String base64(String s) {
@@ -354,6 +386,11 @@ public class CleanTest {
     }
   }
 
+  // A sink keeping each record it is handed, under name.
+  static Capture capture(List<Sink> sinks, String name) {
+    return new Capture(sinks, name);
+  }
+
   // Captures the serialised context from inside the pipeline: what a hook
   // author would hand to a logger. Public, as hook dispatch is reflective
   // and skips a method it cannot access.
@@ -422,7 +459,7 @@ public class CleanTest {
       ctx.result.stream = () -> new Iterator<Object>() {
         @Override
         public boolean hasNext() {
-          throw new RuntimeException("stream saw " + CANARY_APIKEY);
+          throw new RuntimeException("stream saw " + CANARY_CREDENTIAL);
         }
 
         @Override
@@ -453,7 +490,7 @@ public class CleanTest {
   }
 
   static boolean hasFeature(String name) {
-    Map<String, Object> fm = Helpers.toMapAny(Config.makeConfig().get("feature"));
+    Map<String, Object> fm = Helpers.toMapAny(Config.sharedConfig().get("feature"));
     return fm != null && fm.get(name) != null;
   }
 
@@ -513,10 +550,23 @@ public class CleanTest {
           },
           "body", "<html>")));
 
-  // Offline, as every generated suite is: the test OPTION resolves a
-  // required server variable to test-<name>, and installs no transport.
+  // Offline, as every generated suite is: test mode resolves a required
+  // server variable to test-<name>, and with the test feature off the
+  // scenario's own transport answers.
   static Map<String, Object> offline(Map<String, Object> opts) {
     Map<String, Object> out = new LinkedHashMap<>(opts);
+    if (hasFeature("test")) {
+      Map<String, Object> feature = new LinkedHashMap<>();
+      if (Helpers.toMapAny(opts.get("feature")) != null) {
+        feature.putAll(Helpers.toMapAny(opts.get("feature")));
+      }
+      Map<String, Object> test = jm("active", false);
+      if (Helpers.toMapAny(feature.get("test")) != null) {
+        test.putAll(Helpers.toMapAny(feature.get("test")));
+      }
+      feature.put("test", test);
+      out.put("feature", feature);
+    }
     out.put("test", jm("active", true));
     return out;
   }
@@ -525,7 +575,7 @@ public class CleanTest {
   // not a leak.
   static ${sdk} construct(Map<String, Object> opts) {
     try {
-      return new ${sdk}(offline(opts));
+      return RunnerSupport.extendedClient(offline(opts));
     }
     catch (RuntimeException e) {
       throw new IllegalStateException(
@@ -541,30 +591,9 @@ public class CleanTest {
 
   static Map<String, Object> makeOpts(Scenario scenario, List<Sink> sinks,
       Map<String, Object> cleanopts, BaseFeature... extra) {
-    Map<String, Object> feature = new LinkedHashMap<>();
-    if (hasFeature("log")) {
-      feature.put("log", jm("active", true));
-    }
-    if (hasFeature("debug")) {
-      feature.put("debug", jm("active", true, "onEntry", new Capture(sinks, "debug")));
-    }
-    if (hasFeature("audit")) {
-      feature.put("audit", jm("active", true, "sink", new Capture(sinks, "audit")));
-    }
-    if (hasFeature("telemetry")) {
-      feature.put("telemetry", jm("active", true, "exporter", new Capture(sinks, "telemetry")));
-    }
-    if (hasFeature("cost")) {
-      feature.put("cost", jm("active", true, "sink", new Capture(sinks, "cost")));
-    }
-    if (hasFeature("metrics")) {
-      feature.put("metrics", jm("active", true));
-    }
-    if (hasFeature("clienttrack")) {
-      feature.put("clienttrack", jm("active", true));
-    }
+    Map<String, Object> feature = diagnostics(sinks);
 
-    Map<String, Object> clean = jm("values", CANARY_VALUE);
+    Map<String, Object> clean = jm("values", new ArrayList<Object>(VALUES));
     if (cleanopts != null) {
       clean.putAll(cleanopts);
     }
@@ -573,15 +602,40 @@ public class CleanTest {
     extend.add(new CaptureFeature(sinks));
     extend.addAll(Arrays.asList(extra));
 
-    Map<String, Object> opts = jm(
-        "apikey", CANARY_APIKEY,
-        "secret", CANARY_SECRET,
-        "headers", jm("X-Custom-Token", CANARY_HEADER),
-        "clean", clean,
-        "feature", feature,
-        "extend", extend,
-        "utility", jm("fetcher", scenario.respond));
+    Map<String, Object> opts = RunnerSupport.credential(CANARY_CREDENTIAL, CANARY_SECRET);
+    opts.put("headers", jm("X-Custom-Token", CANARY_HEADER));
+    opts.put("clean", clean);
+    opts.put("feature", feature);
+    opts.put("extend", extend);
+    opts.put("utility", jm("fetcher", scenario.respond));
     return opts;
+  }
+
+  // Every diagnostic feature this SDK ships, on, with a capturing sink.
+  static Map<String, Object> diagnostics(List<Sink> sinks) {
+    Map<String, Object> feature = new LinkedHashMap<>();
+    if (hasFeature("log")) {
+      feature.put("log", jm("active", true));
+    }
+    if (hasFeature("debug")) {
+      feature.put("debug", jm("active", true, "trace", true, "sink", capture(sinks, "debug")));
+    }
+    if (hasFeature("audit")) {
+      feature.put("audit", jm("active", true, "sink", capture(sinks, "audit")));
+    }
+    if (hasFeature("telemetry")) {
+      feature.put("telemetry", jm("active", true, "exporter", capture(sinks, "telemetry")));
+    }
+    if (hasFeature("cost")) {
+      feature.put("cost", jm("active", true, "sink", capture(sinks, "cost")));
+    }
+    if (hasFeature("metrics")) {
+      feature.put("metrics", jm("active", true));
+    }
+    if (hasFeature("clienttrack")) {
+      feature.put("clienttrack", jm("active", true));
+    }
+    return feature;
   }
 
   // Every log line the log feature emits, whichever level it chooses.
@@ -702,7 +756,8 @@ public class CleanTest {
   // arguments, else with every path parameter its points declare filled in.
   static Op usableOp() {
     Utility.FetcherFn ok = (ctx, url, fetchdef) -> response(200, jm("id", "i1"), null);
-    Map<String, Object> plainOpts = jm("apikey", CANARY_APIKEY, "utility", jm("fetcher", ok));
+    Map<String, Object> plainOpts = RunnerSupport.credential(CANARY_CREDENTIAL);
+    plainOpts.put("utility", jm("fetcher", ok));
 
     ${sdk} probe = construct(plainOpts);
 
@@ -742,9 +797,6 @@ public class CleanTest {
   // Nothing usable is a visible skip; the lane then misses the swept line.
   static Op usableOrSkip() {
     Op op = usableOp();
-    if (op == null) {
-      System.out.println("clean: skipped: " + NO_OP);
-    }
     assumeTrue(op != null, NO_OP);
     return op;
   }
@@ -752,7 +804,7 @@ public class CleanTest {
   // The first operation with a point that sends a raw body the model marks
   // binary, with every path parameter of that point filled in.
   static Op binaryOp() {
-    ${sdk} probe = construct(jm("apikey", CANARY_APIKEY));
+    ${sdk} probe = construct(RunnerSupport.credential(CANARY_CREDENTIAL));
     for (Map.Entry<String, Method> e : accessors(probe).entrySet()) {
       Map<String, Object> opdefs = Helpers.toMapAny(Struct.getpath(Config.sharedConfig(),
           List.of("entity", e.getKey(), "op")));
@@ -780,6 +832,12 @@ public class CleanTest {
               }
             }
           }
+          Object exist = Struct.getprop(Struct.getprop(point, "select"), "exist", null);
+          if (exist instanceof List) {
+            for (Object key : (List<Object>) exist) {
+              match.putIfAbsent(String.valueOf(key), "p1");
+            }
+          }
           Object action = Struct.getprop(Struct.getprop(point, "select"), "$action", null);
           if (action != null) {
             match.put("$action", action);
@@ -801,9 +859,6 @@ public class CleanTest {
   // No such operation is a visible skip, which prints no content line.
   static Op binaryOrSkip() {
     Op op = binaryOp();
-    if (op == null) {
-      System.out.println("clean: skipped: " + NO_BINARY_OP);
-    }
     assumeTrue(op != null, NO_BINARY_OP);
     return op;
   }
@@ -854,6 +909,405 @@ public class CleanTest {
     return err;
   }
 
+  // A capability URL: another origin's presigned address, with a marker in
+  // its path and in a query value.
+  static final String CAP_HOST = "files.example.net";
+  static final String CAP_PATH = "CANARY-CAPPATH-r6t1y8u3i5";
+  static final String CAP_SIG = "CANARY-CAPSIG-o2p7a4s9d3";
+  static final String CAPABILITY =
+      "https://" + CAP_HOST + "/" + CAP_PATH + "/object.bin?sig=" + CAP_SIG + "&x=1";
+
+  static final String NO_SLOT = "this SDK declares no binary slot";
+
+  static boolean slotSkipSaid = false;
+
+  static final List<String> CAP_FORMS = new ArrayList<>();
+
+  static {
+    for (String v : List.of(CAP_PATH, CAP_SIG)) {
+      CAP_FORMS.add(v);
+      CAP_FORMS.add(base64(v));
+      CAP_FORMS.add(URLEncoder.encode(v, StandardCharsets.UTF_8));
+    }
+  }
+
+  static List<String> capabilityLeaks(String text) {
+    List<String> out = new ArrayList<>();
+    for (String f : CAP_FORMS) {
+      if (text.contains(f)) {
+        out.add(f);
+      }
+    }
+    return out;
+  }
+
+  /** One transfer this SDK can make: a slot's read or a slot's write. */
+  static final class Slot {
+    final Method accessor;
+    final String slot;
+    final String way;
+    final Map<String, Object> match;
+    final String media;
+
+    Slot(Method accessor, String slot, String way, Map<String, Object> match, String media) {
+      this.accessor = accessor;
+      this.slot = slot;
+      this.way = way;
+      this.match = match;
+      this.media = media;
+    }
+  }
+
+  static List<Slot> binarySlots() {
+    ${sdk} probe = construct(RunnerSupport.credential(CANARY_CREDENTIAL));
+    List<Slot> out = new ArrayList<>();
+    for (Map.Entry<String, Method> e : accessors(probe).entrySet()) {
+      boolean handled;
+      try {
+        handled = Arrays.stream(e.getValue().invoke(probe, new Object[] {null})
+            .getClass().getMethods()).anyMatch((m) -> "binary".equals(m.getName()));
+      }
+      catch (Exception ex) {
+        continue;
+      }
+      Map<String, Object> opdefs = Helpers.toMapAny(Struct.getpath(Config.sharedConfig(),
+          List.of("entity", e.getKey(), "op")));
+      if (!handled || opdefs == null) {
+        continue;
+      }
+      // As the generator defines a slot: an unnamed write is one only beside an
+      // unnamed read, and a slot is written by its first writer.
+      List<String> reads = new ArrayList<>();
+      List<String> written = new ArrayList<>();
+      for (String opname : List.of("load", "update", "patch", "create")) {
+        Object points = Struct.getprop(opdefs.get(opname), "points");
+        if (!(points instanceof List)) {
+          continue;
+        }
+        for (Object point : (List<Object>) points) {
+          Object res = Struct.getprop(point, "response");
+          Object body = Struct.getprop(point, "body");
+          Object action = Struct.getprop(Struct.getprop(point, "select"), "$action", null);
+          String slotname = action instanceof String ? (String) action : "";
+          boolean read = "load".equals(opname) && "raw".equals(Struct.getprop(res, "kind"))
+              && Boolean.TRUE.equals(Struct.getprop(res, "binary"));
+          boolean write = !"load".equals(opname) && "raw".equals(Struct.getprop(body, "kind"))
+              && Boolean.TRUE.equals(Struct.getprop(body, "binary"))
+              && !written.contains(slotname) && (!"".equals(slotname) || reads.contains(""));
+          if (read) {
+            reads.add(slotname);
+          }
+          if (write) {
+            written.add(slotname);
+          }
+          if (!read && !write) {
+            continue;
+          }
+          Map<String, Object> match = new LinkedHashMap<>();
+          Object params = Struct.getpath(point, List.of("args", "params"));
+          if (params instanceof List) {
+            for (Object param : (List<Object>) params) {
+              Object name = Struct.getprop(param, "name");
+              if (name instanceof String) {
+                match.put((String) name, "p1");
+              }
+            }
+          }
+          Object exist = Struct.getprop(Struct.getprop(point, "select"), "exist", null);
+          if (exist instanceof List) {
+            for (Object key : (List<Object>) exist) {
+              match.putIfAbsent(String.valueOf(key), "p1");
+            }
+          }
+          Object media = Struct.getprop(read ? res : body, "media", null);
+          out.add(new Slot(e.getValue(), slotname, read ? "read" : "write", match,
+              media instanceof String ? (String) media : null));
+        }
+      }
+    }
+    return out;
+  }
+
+  /** What the other origin answers once the redirect is followed. */
+  static final class Far {
+    final String name;
+    final int status;
+
+    Far(String name, int status) {
+      this.name = name;
+      this.status = status;
+    }
+  }
+
+  static final List<Far> FAR = List.of(new Far("ok", 200), new Far("denied", 403),
+      new Far("transport", 0));
+
+  // The JDK client, scripted: the API redirects every transfer to the
+  // capability URL, and that origin answers as far does. The redirect is
+  // followed only by the SDK's own transport, which reaches the network
+  // through this client, so it stands in for it.
+  static final class StubClient extends HttpClient {
+    final Far far;
+    final Slot slot;
+    final List<String> hops;
+
+    StubClient(Far far, Slot slot, List<String> hops) {
+      this.far = far;
+      this.slot = slot;
+      this.hops = hops;
+    }
+
+    @Override
+    public <T> HttpResponse<T> send(HttpRequest req, HttpResponse.BodyHandler<T> handler)
+        throws IOException {
+      String href = req.uri().toString();
+      this.hops.add(href);
+      int status;
+      Map<String, List<String>> headers = new TreeMap<>();
+      byte[] body = new byte[0];
+      if (!href.startsWith("https://" + CAP_HOST + "/")) {
+        status = "GET".equals(req.method()) ? 302 : 307;
+        headers.put("location", List.of(CAPABILITY));
+      }
+      else if (0 == this.far.status) {
+        throw new IOException("fetch failed (URL was: " + href + ")");
+      }
+      else {
+        status = this.far.status;
+        boolean bytes = 200 == status && "read".equals(this.slot.way);
+        headers.put("content-type", List.of(bytes && this.slot.media != null
+            ? this.slot.media : "application/json"));
+        headers.put("content-location", List.of(href));
+        body = (bytes ? CONTENT : 200 == status ? Struct.jsonify(jm("id", "p1"))
+            : Struct.jsonify(jm("error", "signature expired", "url", href)))
+            .getBytes(StandardCharsets.UTF_8);
+      }
+      HttpHeaders hh = HttpHeaders.of(headers, (k, v) -> true);
+      final int code = status;
+      HttpResponse.BodySubscriber<T> sub = handler.apply(new HttpResponse.ResponseInfo() {
+        public int statusCode() {
+          return code;
+        }
+
+        public HttpHeaders headers() {
+          return hh;
+        }
+
+        public HttpClient.Version version() {
+          return HttpClient.Version.HTTP_1_1;
+        }
+      });
+      final byte[] content = body;
+      sub.onSubscribe(new Flow.Subscription() {
+        boolean done;
+
+        public void request(long n) {
+          if (this.done) {
+            return;
+          }
+          this.done = true;
+          if (0 < content.length) {
+            sub.onNext(List.of(ByteBuffer.wrap(content)));
+          }
+          sub.onComplete();
+        }
+
+        public void cancel() {
+          this.done = true;
+        }
+      });
+      T value = sub.getBody().toCompletableFuture().join();
+      return new HttpResponse<T>() {
+        public int statusCode() {
+          return code;
+        }
+
+        public HttpRequest request() {
+          return req;
+        }
+
+        public Optional<HttpResponse<T>> previousResponse() {
+          return Optional.empty();
+        }
+
+        public HttpHeaders headers() {
+          return hh;
+        }
+
+        public T body() {
+          return value;
+        }
+
+        public Optional<SSLSession> sslSession() {
+          return Optional.empty();
+        }
+
+        public URI uri() {
+          return req.uri();
+        }
+
+        public HttpClient.Version version() {
+          return HttpClient.Version.HTTP_1_1;
+        }
+      };
+    }
+
+    @Override
+    public <T> CompletableFuture<HttpResponse<T>> sendAsync(HttpRequest req,
+        HttpResponse.BodyHandler<T> handler) {
+      try {
+        return CompletableFuture.completedFuture(send(req, handler));
+      }
+      catch (IOException | RuntimeException e) {
+        return CompletableFuture.failedFuture(e);
+      }
+    }
+
+    @Override
+    public <T> CompletableFuture<HttpResponse<T>> sendAsync(HttpRequest req,
+        HttpResponse.BodyHandler<T> handler, HttpResponse.PushPromiseHandler<T> push) {
+      return sendAsync(req, handler);
+    }
+
+    public Optional<CookieHandler> cookieHandler() {
+      return Optional.empty();
+    }
+
+    public Optional<Duration> connectTimeout() {
+      return Optional.empty();
+    }
+
+    public HttpClient.Redirect followRedirects() {
+      return HttpClient.Redirect.NEVER;
+    }
+
+    public Optional<ProxySelector> proxy() {
+      return Optional.empty();
+    }
+
+    public SSLContext sslContext() {
+      return null;
+    }
+
+    public SSLParameters sslParameters() {
+      return new SSLParameters();
+    }
+
+    public Optional<Authenticator> authenticator() {
+      return Optional.empty();
+    }
+
+    public HttpClient.Version version() {
+      return HttpClient.Version.HTTP_1_1;
+    }
+
+    public Optional<Executor> executor() {
+      return Optional.empty();
+    }
+  }
+
+  // The transport's client for a request with no proxy and no TLS trust.
+  static final String DIRECT_CLIENT = "\\n\\n";
+
+  static Exception withClient(HttpClient client, Supplier<Exception> fn) throws Exception {
+    Field field = Class.forName("${jp}.utility.Fetcher").getDeclaredField("CLIENTS");
+    field.setAccessible(true);
+    Map<String, HttpClient> clients = (Map<String, HttpClient>) field.get(null);
+    HttpClient was = clients.put(DIRECT_CLIENT, client);
+    try {
+      return fn.get();
+    }
+    finally {
+      if (was == null) {
+        clients.remove(DIRECT_CLIENT);
+      }
+      else {
+        clients.put(DIRECT_CLIENT, was);
+      }
+    }
+  }
+
+  // A live client, as a transfer's redirect is followed only live; the other
+  // origin is one a write may follow to when listed.
+  static ${sdk} capabilitySdk(List<Sink> sinks, boolean listed, Map<String, Object> cleanopts) {
+    Map<String, Object> feature = diagnostics(sinks);
+    feature.put("binary", jm("active", false,
+        "hosts", new ArrayList<Object>(listed ? List.of(CAP_HOST) : List.of())));
+    // Live, a signing scheme is refused without its feature.
+    if (SIGNS) {
+      feature.put("hmac", jm("active", true));
+    }
+    Map<String, Object> clean = jm("values", new ArrayList<Object>(VALUES));
+    if (cleanopts != null) {
+      clean.putAll(cleanopts);
+    }
+    List<Object> extend = new ArrayList<>();
+    extend.add(new CaptureFeature(sinks));
+    Map<String, Object> opts = RunnerSupport.credential(CANARY_CREDENTIAL, CANARY_SECRET);
+    opts.put("base", "https://api.example.test");
+    opts.put("feature", feature);
+    opts.put("extend", extend);
+    opts.put("clean", clean);
+    return RunnerSupport.extendedClient(opts);
+  }
+
+  static Exception transfer(${sdk} sdk, Slot slot, Map<String, Object> ctrl, List<Sink> sinks) {
+    Object held = ctrl.get("explain");
+    Entity ent = null;
+    Object out = null;
+    Exception err = null;
+    try {
+      ent = (Entity) slot.accessor.invoke(sdk, new Object[] {null});
+      ent.data(new LinkedHashMap<String, Object>(slot.match));
+      ent.match(new LinkedHashMap<String, Object>(slot.match));
+      // Reached by reflection: an SDK with no slot has no handle class.
+      Object handle = "".equals(slot.slot)
+          ? ent.getClass().getMethod("binary").invoke(ent)
+          : ent.getClass().getMethod("binary", String.class).invoke(ent, slot.slot);
+      out = "read".equals(slot.way)
+          ? handle.getClass().getMethod("bytes", Map.class, Map.class).invoke(handle, null, ctrl)
+          : handle.getClass().getMethod("put", Object.class, Map.class, Map.class)
+              .invoke(handle, CONTENT_BYTES.clone(), null, ctrl);
+    }
+    catch (InvocationTargetException ite) {
+      err = ite.getCause() instanceof Exception ? (Exception) ite.getCause() : ite;
+    }
+    catch (Exception e) {
+      err = e;
+    }
+    if (err != null) {
+      forms(sinks, "error", err);
+    }
+    if (out != null) {
+      forms(sinks, "result", out);
+    }
+    if (ent != null) {
+      forms(sinks, "match", ent.match());
+    }
+    if (ctrl.get("explain") != null) {
+      forms(sinks, "explain", ctrl.get("explain"));
+    }
+    if (held != null && held != ctrl.get("explain")) {
+      forms(sinks, "explain:held", held);
+    }
+    forms(sinks, "sdk", sdk);
+    return err;
+  }
+
+  // No slot is a visible skip, said once, with the capability line at zero.
+  static List<Slot> slotsOrSkip() {
+    List<Slot> slots = binarySlots();
+    if (slots.isEmpty()) {
+      if (!slotSkipSaid) {
+        slotSkipSaid = true;
+        System.out.println("clean: capability skipped, " + NO_SLOT);
+        System.out.println("clean: capability swept 0 surface(s), 0 leak(s)");
+      }
+    }
+    assumeTrue(!slots.isEmpty(), NO_SLOT);
+    return slots;
+  }
+
   @Test
   public void noCredentialLeavesTheSdkInAnyForm() throws Exception {
     Op op = usableOrSkip();
@@ -895,31 +1349,38 @@ public class CleanTest {
       drive(construct(renamed), op, new LinkedHashMap<>(), sinks);
 
       // No clean option at all: the schema defaults still apply.
-      ${sdk} bare = construct(jm(
-          "apikey", CANARY_APIKEY,
-          "secret", CANARY_SECRET,
-          "headers", jm("X-Custom-Token", CANARY_HEADER),
-          "utility", jm("fetcher", SCENARIOS.get(1).respond)));
+      Map<String, Object> bareOpts = RunnerSupport.credential(CANARY_CREDENTIAL, CANARY_SECRET);
+      bareOpts.put("headers", jm("X-Custom-Token", CANARY_HEADER));
+      bareOpts.put("utility", jm("fetcher", SCENARIOS.get(1).respond));
+      ${sdk} bare = construct(bareOpts);
       assertNotNull(drive(bare, op, new LinkedHashMap<>(), sinks), "the 404 should fail");
 
-      // A credential mistyped as a map. The java validator collects its
-      // errors and substitutes the default rather than rejecting, so there
-      // is no rejection to sweep: sweep the client, and what clean makes of
-      // the value should anything quote it.
-      try {
-        ${sdk} mistyped = new ${sdk}(offline(jm(
-            "apikey", jm("value", CANARY_APIKEY), "clean", jm("values", CANARY_VALUE))));
-        forms(sinks, "mistyped", mistyped);
-        forms(sinks, "mistyped:quoted", mistyped.getUtility().clean.apply(
-            mistyped.getRootCtx(), "found map: " + CANARY_APIKEY));
-      }
-      catch (RuntimeException e) {
-        forms(sinks, "mistyped:rejected", e);
-      }
+      // A credential mistyped as a map is rejected by validation, whose
+      // message quotes the value it rejected; with and without a clean block.
+      if (!KEYS.isEmpty()) {
+        for (Map<String, Object> cleanblock : List.of(
+            jm("clean", jm("values", new ArrayList<Object>(List.of(CANARY_VALUE)))), jm())) {
+          Map<String, Object> opts = RunnerSupport.credential(jm("value", CANARY_CREDENTIAL));
+          opts.putAll(cleanblock);
+          RuntimeException rejected = null;
+          try {
+            new ${sdk}(RunnerSupport.atPath(offline(opts)));
+          }
+          catch (RuntimeException e) {
+            rejected = e;
+          }
+          assertNotNull(rejected, "a credential mistyped as a map should be rejected");
+          forms(sinks, "rejected", rejected);
+        }
 
-      // A number is registered as the text a message quotes it in.
-      ${sdk} numeric = construct(jm("apikey", 918273645));
-      numbered = numeric.getUtility().clean.apply(numeric.getRootCtx(), "found 918273645");
+        // A number is registered as the text the refusal quotes it in.
+        try {
+          new ${sdk}(RunnerSupport.atPath(offline(RunnerSupport.credential(918273645))));
+        }
+        catch (RuntimeException e) {
+          numbered = String.valueOf(e.getMessage());
+        }
+      }
 
       for (boolean unexpected : new boolean[] {false, true}) {
         ${sdk} hooked = makeSdk(SCENARIOS.get(0), sinks, null, new ThrowFeature(unexpected));
@@ -971,6 +1432,18 @@ public class CleanTest {
       release(handler);
     }
 
+    // The clean registry holds every credential in plain form, and is no option.
+    Map<String, Object> held = RunnerSupport.atHome(
+        construct(RunnerSupport.credential(CANARY_CREDENTIAL)).options());
+    String heldjson = Struct.jsonify(plain(held, 0, new IdentityHashMap<>()));
+    if (!KEYS.isEmpty()) {
+      assertEquals(CANARY_CREDENTIAL, RunnerSupport.walk(held, KEYS.get(0)),
+          "options does not hold the credential the caller set: " + heldjson);
+    }
+    assertEquals(List.of(), leaks(heldjson.replaceFirst(
+        java.util.regex.Pattern.quote("\\"" + CANARY_CREDENTIAL + "\\""), "")),
+        "options carries a credential beyond the option the caller set: " + heldjson);
+
     List<String> leaked = new ArrayList<>();
     for (Sink s : sinks) {
       List<String> found = leaks(s.text);
@@ -983,7 +1456,10 @@ public class CleanTest {
 
     assertEquals(0, leaked.size(), "credential leaked through: " + String.join("; ", leaked));
 
-    assertEquals("found " + MASK, numbered);
+    if (!KEYS.isEmpty()) {
+      assertTrue(null != numbered && ((String) numbered).contains(MASK) &&
+          !((String) numbered).contains("918273645"), "a numeric credential: " + numbered);
+    }
     assertEquals(jm(MASK, 1, MASK + "#1", 2, "plain", 3), named);
 
     // The positive half: the slot the credential travelled in is masked,
@@ -995,7 +1471,7 @@ public class CleanTest {
     assertEquals(404, sdkerr.status);
     Map<String, Object> spec = Helpers.toMapAny(sdkerr.spec);
     assertNotNull(spec, "the error should carry the cleaned spec as a map");
-    if (!AUTH_SUPPRESSED) {
+    if (!AUTH_SUPPRESSED && !SIGNS) {
       if ("query".equals(AUTH_WHERE)) {
         assertEquals(MASK, header(spec.get("query"), AUTH_NAME));
       }
@@ -1040,11 +1516,11 @@ public class CleanTest {
     }
     assertTrue(0 < leaked, "with clean off, nothing showed the canary: the sweep is blind");
 
-    if (!AUTH_SUPPRESSED) {
+    if (!AUTH_SUPPRESSED && !SIGNS) {
       assertTrue(err instanceof SdkError, "expected the SDK error: " + err);
       String text = Struct.jsonify(plain(((SdkError) err).spec, 0, new IdentityHashMap<>()));
-      assertTrue(text.contains(CANARY_APIKEY)
-          || text.contains(base64(CANARY_APIKEY + ":" + CANARY_SECRET)),
+      assertTrue(text.contains(CANARY_CREDENTIAL)
+          || text.contains(base64(CANARY_CREDENTIAL + ":" + CANARY_SECRET)),
           "the raw spec should carry the credential when clean is off");
     }
   }
@@ -1123,7 +1599,10 @@ public class CleanTest {
       Map<String, Object> explained = explains.get(carrier + "/ok/explain");
       assertNotNull(explained, carrier + ": the explain record");
       assertEquals(desc, body(explained.get("spec")), carrier + ": the explain record");
-      assertEquals(desc, body(explained.get("fetchdef")), carrier + ": the explained fetch");
+      // The explained fetch keeps the size of what was sent, never the body.
+      Map<String, Object> fetched = Helpers.toMapAny(explained.get("fetchdef"));
+      assertFalse(fetched.containsKey("body"), carrier + ": the explained fetch keeps the body");
+      assertEquals(CONTENT_BYTES.length, fetched.get("bodySize"), carrier + ": the explained fetch");
     }
 
     // By type, wherever it sits and whatever the operation: a stream is
@@ -1246,45 +1725,148 @@ public class CleanTest {
     assertTrue(0 < leaked, "with clean off, nothing showed the response: the sweep is blind");
   }
 
-  // An entity block, of per-entity settings or seeded records keyed by
-  // entity name and id, is not read at all, and nor are rbac's rules, keyed by
-  // entity and operation names.
+  // A feature's name is not a field name: only the sensitive names inside its
+  // settings register. Seeded records keyed by entity name and id are not read
+  // at all, and nor are rbac's rules, keyed by entity and operation names.
   @Test
   public void aFeatureNameDoesNotMakeItsSettingsSecret() {
-    ${sdk} sdk = construct(jm(
-        "apikey", CANARY_APIKEY,
-        "feature", jm(
-            "secrets", jm("active", false, "kind", "SETTING-KIND-4829", "token", CANARY_SECRET),
-            "rbac", jm("active", false, "rules", jm("zztoken.load", "PLAINRULE-k7j5h3g1")),
-            "test", jm("active", false, "entity",
-                jm("zztoken", jm("ZZTOKEN01", jm("note", "PLAINRECORD-t5r3e1w9"))))),
-        "entity", jm("zztoken", jm("alias", jm("zzkey", "PLAINALIAS-m2n4b6v8")))));
+    Map<String, Object> opts = RunnerSupport.credential(CANARY_CREDENTIAL);
+    opts.put("feature", jm(
+        "zzsecrets", jm("active", false, "kind", "SETTING-KIND-4829", "token", CANARY_SECRET),
+        "rbac", jm("active", false, "rules", jm("zztoken.load", "PLAINRULE-k7j5h3g1")),
+        "test", jm("active", false, "entity",
+            jm("zztoken", jm("ZZTOKEN01", jm("note", "PLAINRECORD-t5r3e1w9"))))));
+    ${sdk} sdk = construct(opts);
     Context root = sdk.getRootCtx();
     assertEquals("SETTING-KIND-4829 " + MASK,
         sdk.getUtility().clean.apply(root, "SETTING-KIND-4829 " + CANARY_SECRET));
     assertEquals("record PLAINRECORD-t5r3e1w9",
         sdk.getUtility().clean.apply(root, "record PLAINRECORD-t5r3e1w9"));
-    assertEquals("alias PLAINALIAS-m2n4b6v8",
-        sdk.getUtility().clean.apply(root, "alias PLAINALIAS-m2n4b6v8"));
     assertEquals("rule PLAINRULE-k7j5h3g1",
         sdk.getUtility().clean.apply(root, "rule PLAINRULE-k7j5h3g1"));
   }
 
   @Test
   public void theGeneratedConfigsOwnCleanBlockIsHonoured() {
-    Map<String, Object> cfgclean = jm("keys", "zzsens", "values", "CONFIG-SEEDED-1");
+    Map<String, Object> cfgclean = jm("keys", new ArrayList<Object>(List.of("zzsens")),
+        "values", new ArrayList<Object>(List.of("CONFIG-SEEDED-1")));
     Utility utility = new Utility();
     Context ctx = utility.makeContext.apply(jm(
         "utility", utility,
-        "config", jm("options", jm("clean", cfgclean)),
-        "options", jm("clean", jm("values", "CALLER-SEEDED-2"))), null);
+        "config", jm("options", RunnerSupport.atPath(jm("clean", cfgclean))),
+        "options", RunnerSupport.atPath(jm("clean",
+            jm("values", new ArrayList<Object>(List.of("CALLER-SEEDED-2")))))), null);
     ctx.options = utility.makeOptions.apply(ctx);
 
     assertEquals("a " + MASK + " b " + MASK,
         utility.clean.apply(ctx, "a CONFIG-SEEDED-1 b CALLER-SEEDED-2"));
     assertEquals(jm("my_zzsens", MASK, "other", "y"),
         utility.clean.apply(ctx, jm("my_zzsens", "x", "other", "y")));
-    assertEquals("CONFIG-SEEDED-1", cfgclean.get("values"));
+    assertEquals(jm("keys", List.of("zzsens"), "values", List.of("CONFIG-SEEDED-1")), cfgclean);
+  }
+
+  @Test
+  public void aCleanSettingRegistersNothingWhereTheModelPlacesIt() {
+    Utility utility = new Utility();
+    Context ctx = utility.makeContext.apply(jm(
+        "utility", utility,
+        "config", jm("options", jm()),
+        "options", RunnerSupport.atPath(jm("clean",
+            jm("keys", new ArrayList<Object>(List.of("key", "pass")))))), null);
+    ctx.options = utility.makeOptions.apply(ctx);
+
+    assertEquals("a key,pass b", utility.clean.apply(ctx, "a key,pass b"));
+    assertEquals(jm("pass", MASK), utility.clean.apply(ctx, jm("pass", "v")));
+  }
+
+  @Test
+  public void noCapabilityUrlLeavesTheSdkInAnyForm() throws Exception {
+    List<Slot> slots = slotsOrSkip();
+
+    List<Sink> sinks = new ArrayList<>();
+    List<String> hops = new ArrayList<>();
+    Map<String, Exception> errors = new LinkedHashMap<>();
+
+    Handler handler = capture(sinks);
+    try {
+      for (Slot slot : slots) {
+        // A write follows to another origin only where its host is listed.
+        for (boolean listed : "write".equals(slot.way) ? List.of(true, false) : List.of(false)) {
+          for (Far far : FAR) {
+            for (String variant : List.of("throw", "explain", "nothrow")) {
+              Map<String, Object> ctrl = new LinkedHashMap<>();
+              if (!"throw".equals(variant)) {
+                ctrl.put("explain", new LinkedHashMap<String, Object>());
+              }
+              if ("nothrow".equals(variant)) {
+                ctrl.put("throw", false);
+              }
+              String key = slot.way + "/" + slot.slot + "/" + (listed ? "listed" : "unlisted")
+                  + "/" + far.name + "/" + variant;
+              Exception err = withClient(new StubClient(far, slot, hops),
+                  () -> transfer(capabilitySdk(sinks, listed, null), slot, ctrl, sinks));
+              if (err != null) {
+                errors.put(key, err);
+              }
+            }
+          }
+        }
+      }
+    }
+    finally {
+      release(handler);
+    }
+
+    List<String> leaked = new ArrayList<>();
+    for (Sink s : sinks) {
+      List<String> found = capabilityLeaks(s.text);
+      if (!found.isEmpty()) {
+        leaked.add(s.name + " [" + String.join(", ", found) + "]");
+      }
+    }
+
+    System.out.println("clean: capability swept " + sinks.size() + " surface(s), "
+        + leaked.size() + " leak(s)");
+
+    assertEquals(0, leaked.size(), "a capability URL leaked through: " + String.join("; ", leaked));
+
+    // The positive half: the redirect was followed, and what was refused says so.
+    assertTrue(hops.contains(CAPABILITY),
+        "no transfer reached the other origin: the sweep followed nothing");
+    for (Slot slot : slots) {
+      if ("write".equals(slot.way)) {
+        Exception refused = errors.get("write/" + slot.slot + "/unlisted/ok/throw");
+        assertTrue(refused instanceof SdkError
+            && "binary_redirect_refused".equals(((SdkError) refused).code),
+            "an unlisted write must refuse the redirect: " + refused);
+      }
+    }
+  }
+
+  @Test
+  public void theSweepCanSeeACapabilityUrlCleanSwitchedOffShowsIt() throws Exception {
+    Slot slot = slotsOrSkip().get(0);
+    Far far = FAR.get(2);
+
+    List<Sink> sinks = new ArrayList<>();
+    Handler handler = capture(sinks);
+    Exception err;
+    try {
+      err = withClient(new StubClient(far, slot, new ArrayList<>()),
+          () -> transfer(capabilitySdk(sinks, true, jm("active", false)), slot,
+              jm("explain", new LinkedHashMap<String, Object>()), sinks));
+    }
+    finally {
+      release(handler);
+    }
+    assertNotNull(err, "a transport failure at the other origin must fail the transfer");
+    int leaked = 0;
+    for (Sink s : sinks) {
+      if (!capabilityLeaks(s.text).isEmpty()) {
+        leaked++;
+      }
+    }
+    assertTrue(0 < leaked, "with clean off, nothing showed the capability URL: the sweep is blind");
   }
 }
 `

@@ -1,5 +1,5 @@
 
-import { cmp, Content, isAuthActive, entityIdField, entityDataIdField, pickExampleEntity, exampleVarName, jsKey, requiredItems, matchExampleItems, jsProp, requestExampleItems, envLocalAt, cdTarget, fact, directRoute } from '@voxgig/sdkgen'
+import { cmp, Content, isAuthActive, entityIdField, entityDataIdField, pickExampleEntity, exampleVarName, requiredItems, matchExampleItems, requestExampleItems, envLocalAt, cdTarget, fact, directRoute, entityListVar, credentialIds, optionPairs, optionPath, serverVariableOption, stringLiteral } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -8,6 +8,11 @@ import {
 } from '@voxgig/apidef'
 
 import { exampleValue } from './utility_ts'
+
+import { LANG, jsKey, jsObject, jsProp } from './Language_ts'
+
+const lit = (text: any): string => stringLiteral(LANG, String(text))
+
 
 
 const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
@@ -18,7 +23,7 @@ const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
   const entity = getModelPath(model, `main.${KIT}.entity`)
   const { entity: exampleEntity, primaryOp } = pickExampleEntity(entity)
   const eName = exampleEntity ? nom(exampleEntity, 'Name') : 'Entity'
-  const eVar = exampleVarName(eName.toLowerCase(), 'ts')
+  const eVar = exampleVarName(eName.toLowerCase(), LANG)
 
   const primaryOpDef = exampleEntity && primaryOp && exampleEntity.op && exampleEntity.op[primaryOp]
   const isMatchOp = 'load' === primaryOp || 'remove' === primaryOp
@@ -61,9 +66,9 @@ const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
   // The op-driven example lines, shown only when the SDK has an entity op.
   // A direct()-only SDK (no ops anywhere) shows a direct() test call instead.
   const testModeExample = 'list' === primaryOp
-    ? `const ${eVar}s = await client.${eName}().list(${testCallArg})
-// ${eVar}s is an array of ${eName} entities, one per mock record
-console.log(${eVar}s.map((${eVar}) => ${eVar}.data()))`
+    ? `const ${entityListVar(eVar, LANG)} = await client.${eName}().list(${testCallArg})
+// ${entityListVar(eVar, LANG)} is an array of ${eName} entities, one per mock record
+console.log(${entityListVar(eVar, LANG)}.map((${eVar}) => ${eVar}.data()))`
     : primaryOp
     ? `const ${eVar} = await client.${eName}().${primaryOp}(${testCallArg})
 // ${eVar} is the ${eName} entity; .data() reads its mock record
@@ -93,18 +98,23 @@ ${stateDataLine}
   const authBasic = authActive && fact(model.main[KIT], 'auth').secret
   // A client built over a templated URL needs the variables it has no default for.
   const svars = fact(model.main[KIT], 'server').filter((v: any) => v.required)
-  const testerFields = [
-    ...(authActive ? [`apikey: '...'`] : []),
-    ...(authBasic ? [`secret: '...'`] : []),
-    ...(0 === svars.length ? [] : [`server: { ${svars.map((v: any) => `${v.name}: '...'`).join(', ')} }`]),
+  const [credId, secretId] = credentialIds(model)
+  const needs: [string, any][] = [
+    ...(authActive && null != credId ? [[credId, `'...'`] as [string, any]] : []),
+    ...(authBasic && null != secretId ? [[secretId, `'...'`] as [string, any]] : []),
+    ...(0 === svars.length ? [] :
+      [[serverVariableOption(model), svars.map((v: any) => [v.name, `'...'`])] as [string, any]]),
   ]
-  const apikeyTesterCtor = 0 === testerFields.length
-    ? `new ${model.const.Name}SDK()`
-    : `new ${model.const.Name}SDK({ ${testerFields.join(', ')} })`
-  const apikeyExtendField = (authActive
-    ? `\n  apikey: '...',${authBasic ? `\n  secret: '...',` : ''}`
-    : '') + (0 === svars.length ? '' :
-      `\n  server: {${svars.map((v: any) => `\n    ${v.name}: '...',`).join('')}\n  },`)
+  const testerPairs = optionPairs(model, needs)
+  const apikeyTesterCtor = `new ${model.const.Name}SDK(${0 === testerPairs.length ? '' : jsObject(testerPairs)})`
+  // A feature instance is passed in `extend`, and switched on in the feature map.
+  const extendKey = optionPath(model, 'extend')
+  const featureKey = optionPath(model, 'feature')
+  const extendClient = `new ${model.const.Name}SDK(${jsObject(optionPairs(model, [...needs,
+    ['feature', '{ logger: { active: true } }'], ['extend', '[logger]']]), '')})`
+  const decides = null == featureKey ? 'the object\'s own `active` flag decides:' :
+    `\`${featureKey}.<name>.active\` decides, and where the options do not set it, the
+object's own \`active\` flag does:`
   const apikeyEnvLine = authActive
     ? `\n${ENVVAR.apikey}=<your-key>${authBasic ? `\n${ENVVAR.secret}=<your-secret>` : ''}`
     : ''
@@ -125,7 +135,7 @@ For endpoints not covered by entity methods:
 
 \`\`\`ts
 const result = await client.direct({
-  path: '${dx.path}',
+  path: ${lit(dx.path)},
   method: '${dx.method}',
   params: { ${jsKey(dx.param)}: 'example' },
 })
@@ -140,7 +150,7 @@ if (result.ok) {
 
 \`\`\`ts
 const fetchdef = await client.prepare({
-  path: '${dx.path}',
+  path: ${lit(dx.path)},
   method: '${dx.method}',
   params: { ${jsKey(dx.param)}: 'example' },
 })
@@ -168,28 +178,29 @@ const client = ${apikeyTesterCtor}
 const testClient = client.tester()
 \`\`\`
 
-${stateSection}### Add custom middleware
+${stateSection}${null == extendKey ? '' : `### Add custom middleware
 
-Pass features via the \`extend\` option:
+Pass features via the \`${extendKey}\` option. A feature is an object with a
+\`name\`, an \`init\` method, and a method named after each pipeline stage it
+hooks. It is installed, and its hooks fire, only while it is active:
+${decides}
 
 \`\`\`ts
 const logger = {
-  hooks: {
-    PreRequest: (ctx: any) => {
-      console.log('Requesting:', ctx.spec.method, ctx.spec.path)
-    },
-    PreResponse: (ctx: any) => {
-      console.log('Status:', ctx.out.request?.status)
-    },
+  name: 'logger',
+  init() {},
+  PreRequest(ctx: any) {
+    console.log('Requesting:', ctx.spec.method, ctx.spec.path)
+  },
+  PreResponse(ctx: any) {
+    console.log('Status:', ctx.out.request?.status)
   },
 }
 
-const client = new ${model.const.Name}SDK({${apikeyExtendField}
-  extend: [logger],
-})
+const client = ${extendClient}
 \`\`\`
 
-### Run live tests
+`}### Run live tests
 
 Create a \`.env.local\` file ${envLocalAt(props.ctx$, target)}:
 

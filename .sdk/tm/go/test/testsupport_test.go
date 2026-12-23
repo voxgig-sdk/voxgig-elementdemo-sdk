@@ -2,6 +2,8 @@
 package sdktest
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -15,6 +17,7 @@ import (
 	"time"
 
 	sdk "GOMODULE"
+	"GOMODULE/test/testsupport"
 )
 
 // newClient builds a client, and stops the run where construction refuses one,
@@ -166,8 +169,9 @@ func isControlSkipped(kind, name, mode string) (bool, string) {
 }
 
 var liveReserved = map[string]bool{
-	"base": true, "prefix": true, "suffix": true,
-	"server": true, "apikey": true, "secret": true,
+	"base": true, "path": true, "server": true, "apikey": true, "token": true,
+	"username": true, "password": true, "key": true, "prefix": true,
+	"suffix": true, "secret": true,
 }
 
 func liveClientOptions() map[string]any {
@@ -235,6 +239,34 @@ func loadTestSpec(t *testing.T) map[string]any {
 	cachedTestSpec = spec
 	return spec
 }
+
+// The option placement and scheme helpers every test package shares.
+var (
+	atPath         = testsupport.AtPath
+	atHome         = testsupport.AtHome
+	pathOf         = testsupport.PathOf
+	homeOf         = testsupport.HomeOf
+	credential     = testsupport.Credential
+	place          = testsupport.Place
+	walk           = testsupport.Walk
+	translated     = testsupport.Translated
+	renamedText    = testsupport.RenamedText
+	extendedClient = testsupport.ExtendedClient
+	schemeOf       = testsupport.SchemeOf
+	signs          = testsupport.Signs
+	slotIds        = testsupport.SlotIds
+	keyed          = testsupport.Keyed
+	signed         = testsupport.Signed
+	raw            = testsupport.Raw
+	placing        = testsupport.Placing
+
+	schemeCredential = testsupport.SchemeCredential
+)
+
+const (
+	unkeyed = testsupport.Unkeyed
+	unraw   = testsupport.Unraw
+)
 
 func getSpec(spec map[string]any, keys ...string) map[string]any {
 	var cur any = spec
@@ -423,4 +455,31 @@ func liveIdString(v any) string {
 // livePace sleeps test.live.delayMs before a live request.
 func livePace() {
 	time.Sleep(time.Duration(liveDelayMs()) * time.Millisecond)
+}
+
+
+// The content a file flow step moves, by apidef's rule: each value twice, so
+// a step's content holds the pairs a codec must not touch.
+func fileContent(content string, size int, seed int) []byte {
+	n := 256
+	if "text" == content {
+		n = 96
+	}
+	out := make([]byte, size)
+	for i := range out {
+		k := (seed + 7*(i/2)) % n
+		if "text" != content {
+			out[i] = byte(k)
+		} else if 95 == k {
+			out[i] = '\n'
+		} else {
+			out[i] = byte(32 + k)
+		}
+	}
+	return out
+}
+
+func fileDigest(data []byte) string {
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
 }

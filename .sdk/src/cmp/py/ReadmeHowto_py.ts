@@ -1,11 +1,17 @@
 
-import { cmp, Content, isAuthActive, canonScalarKey, entityIdField, pickExampleEntity, exampleVarName, requiredItems, litPair, matchExampleItems, requestExampleItems, envLocalAt, cdTarget, fact, directRoute } from '@voxgig/sdkgen'
+import { cmp, Content, isAuthActive, canonScalarKey, entityIdField, pickExampleEntity, exampleVarName, requiredItems, litPair, matchExampleItems, requestExampleItems, envLocalAt, cdTarget, fact, directRoute, stringLiteral, credentialIds, optionPairs, optionPath } from '@voxgig/sdkgen'
 
 import {
   KIT,
   getModelPath,
   nom,
 } from '@voxgig/apidef'
+
+import { pyObject } from './utility_py'
+
+import { LANG } from './Language_py'
+
+const lit = (text: any): string => stringLiteral(LANG, String(text))
 
 
 function pyLit(type: any): string {
@@ -22,7 +28,16 @@ function pyLit(type: any): string {
 const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
   const { target, ctx$: { model } } = props
   const dx = directRoute(model)
+
   const ENVVAR = fact(model.main[KIT], 'env')
+  // The options a required credential needs, read as the quick start reads them.
+  const required: string[] = fact(model.main[KIT], 'auth').credential
+  const [credId, secretId] = credentialIds(model)
+  const credential: [string, any][] = [[credId, ENVVAR.apikey], [secretId, ENVVAR.secret]]
+    .filter(([id]) => null != id && required.includes(optionPath(model, id) as string))
+    .map(([id, env]) => [id, `os.environ.get("${env}")`])
+  const fetchClient = `${model.const.Name}SDK(${pyObject(optionPairs(model, [...credential,
+    ['base', '"http://localhost:8080"'], ['system.fetch', 'mock_fetch']]), '')})`
 
   const entity = getModelPath(model, `main.${KIT}.entity`)
   // Pick an entity with a real op (prefer a read op) — never fabricate a
@@ -32,7 +47,7 @@ const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
   const eName = exampleEntity ? nom(exampleEntity, 'Name') : 'Entity'
   // Sanitise the local variable name — an entity whose lowercased name is a
   // Python keyword (e.g. `class`) would otherwise emit uncompilable code.
-  const eVar = exampleVarName(eName.toLowerCase(), 'py')
+  const eVar = exampleVarName(eName.toLowerCase(), LANG)
   const idF = exampleEntity ? entityIdField(exampleEntity) : null
   const isMatchOp = 'load' === primaryOp || 'remove' === primaryOp
   let testArg = ''
@@ -40,14 +55,14 @@ const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
     const items = (isMatchOp ? matchExampleItems(exampleEntity, primaryOp, idF) : requiredItems(exampleEntity, 'list'))
       .sort((a: any, b: any) => (a.name === idF ? 0 : 1) - (b.name === idF ? 0 : 1))
     testArg = 0 < items.length
-      ? `{${items.map((it: any) => litPair('py', it.name, isMatchOp && it.name === idF ? '"test01"' : pyLit(it.type))).join(', ')}}`
+      ? `{${items.map((it: any) => litPair(LANG, it.name, isMatchOp && it.name === idF ? '"test01"' : pyLit(it.type))).join(', ')}}`
       : ''
   } else if (exampleEntity && ('create' === primaryOp || 'update' === primaryOp || 'patch' === primaryOp)) {
     const items = requestExampleItems(exampleEntity, primaryOp)
       .filter((it: any) => it.name !== idF && it.name !== 'id')
     const required = items.filter((it: any) => !it.optional)
     const chosen = required.length ? required : items.slice(0, 3)
-    testArg = `{${chosen.map((it: any) => litPair('py', it.name, pyLit(it.type))).join(', ')}}`
+    testArg = `{${chosen.map((it: any) => litPair(LANG, it.name, pyLit(it.type))).join(', ')}}`
   }
 
   // The op-driven test-mode line, shown only when the SDK has an entity op.
@@ -79,9 +94,9 @@ For endpoints not covered by entity methods:
 
 \`\`\`python
 result = client.direct({
-    "path": "${dx.path}",
+    "path": ${lit(dx.path)},
     "method": "${dx.method}",
-    "params": {"${dx.param}": "example"},
+    "params": {${lit(dx.param)}: "example"},
 })
 
 if result["ok"]:
@@ -99,9 +114,9 @@ else:
 \`\`\`python
 # prepare() returns the fetch definition and raises on error.
 fetchdef = client.prepare({
-    "path": "${dx.path}",
+    "path": ${lit(dx.path)},
     "method": "${dx.method}",
-    "params": {"${dx.param}": "example"},
+    "params": {${lit(dx.param)}: "example"},
 })
 
 print(fetchdef["url"])
@@ -124,7 +139,7 @@ ${testModeExample}
 Replace the HTTP transport with your own function:
 
 \`\`\`python
-def mock_fetch(url, init):
+${0 === credential.length ? '' : 'import os\n\n'}def mock_fetch(url, init):
     return {
         "status": 200,
         "statusText": "OK",
@@ -132,12 +147,7 @@ def mock_fetch(url, init):
         "json": lambda: {"id": "mock01"},
     }, None
 
-client = ${model.const.Name}SDK({
-    "base": "http://localhost:8080",
-    "system": {
-        "fetch": mock_fetch,
-    },
-})
+client = ${fetchClient}
 \`\`\`
 
 ### Run live tests

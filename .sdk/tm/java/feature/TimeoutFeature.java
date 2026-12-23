@@ -23,6 +23,7 @@ public class TimeoutFeature extends BaseFeature {
   private Map<String, Object> options;
 
   // Activity tracking (mirrors the ts client._timeout record).
+  private final Object lock = new Object();
   public int count = 0;
   public int ms = 0;
 
@@ -49,6 +50,16 @@ public class TimeoutFeature extends BaseFeature {
   private Object withTimeout(Context ctx, String url, Map<String, Object> fetchdef,
       Utility.FetcherFn inner) {
 
+    // A file transfer is bounded by its connect and idle limits instead.
+    if (JAVAPACKAGE.utility.Transfer.transferOf(ctx, fetchdef) != null) {
+      Object res = JAVAPACKAGE.utility.Transfer.timed(ctx, fetchdef,
+          (def) -> inner.fetch(ctx, url, def));
+      if (res instanceof RuntimeException) {
+        throw (RuntimeException) res;
+      }
+      return res;
+    }
+
     int deadline = FeatureOptions.foptInt(this.options, "ms", 30000);
     if (deadline <= 0) {
       return inner.fetch(ctx, url, fetchdef);
@@ -74,7 +85,7 @@ public class TimeoutFeature extends BaseFeature {
       long remaining = Math.max(0L, deadline - (now.getAsLong() - start));
       Object out;
       try {
-        out = fut.get(remaining, TimeUnit.MILLISECONDS);
+        out = await(ctx, fut, remaining, FeatureOptions.fsignal(fetchdef));
       }
       catch (java.util.concurrent.ExecutionException e) {
         if (deadline < arrived.get() - start) {
@@ -93,6 +104,32 @@ public class TimeoutFeature extends BaseFeature {
     catch (InterruptedException e) {
       Thread.currentThread().interrupt();
       throw new RuntimeException(e);
+    }
+  }
+
+  // The response, or the caller's cancel, whichever comes first.
+  private static Object await(Context ctx, CompletableFuture<Object> fut, long ms,
+      java.util.concurrent.Future<?> signal)
+      throws InterruptedException, java.util.concurrent.ExecutionException, TimeoutException {
+    if (signal == null) {
+      return fut.get(ms, TimeUnit.MILLISECONDS);
+    }
+    long end = System.nanoTime() + ms * 1_000_000L;
+    while (true) {
+      if (signal.isDone()) {
+        fut.cancel(true);
+        throw ctx.makeError("request_aborted", "request aborted");
+      }
+      long left = (end - System.nanoTime()) / 1_000_000L;
+      if (left <= 0) {
+        throw new TimeoutException();
+      }
+      try {
+        return fut.get(Math.min(left, 10L), TimeUnit.MILLISECONDS);
+      }
+      catch (TimeoutException e) {
+        // Neither yet: look at the signal again.
+      }
     }
   }
 
@@ -116,7 +153,9 @@ public class TimeoutFeature extends BaseFeature {
   }
 
   private void track(int deadline) {
-    this.count++;
-    this.ms = deadline;
+    synchronized (this.lock) {
+      this.count++;
+      this.ms = deadline;
+    }
   }
 }

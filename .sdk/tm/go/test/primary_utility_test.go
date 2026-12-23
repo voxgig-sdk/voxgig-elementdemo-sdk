@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	sdk "GOMODULE"
+	"GOMODULE/core"
 
 	vs "github.com/voxgig/struct"
 )
@@ -38,6 +39,7 @@ func TestPrimaryUtility(t *testing.T) {
 	if primary == nil {
 		t.Fatal("primary section not found in test.json")
 	}
+	translatedCorpus(primary)
 
 	runsection := func(t *testing.T, name string, subject any) {
 		t.Helper()
@@ -236,9 +238,9 @@ func TestPrimaryUtility(t *testing.T) {
 		initClient := sdk.TestSDK(nil, nil)
 		initUtility := initClient.GetUtility()
 		ctx := makeTestCtx(initClient, initUtility, nil)
-		ctx.Options["feature"] = map[string]any{
-			"initfeat": map[string]any{"active": true},
-		}
+		// Options of its own, read as given: a context with no table.
+		ctx.Optable = nil
+		ctx.Options = atPath(map[string]any{"feature": map[string]any{"initfeat": map[string]any{"active": true}}})
 
 		initCalled := false
 		feature := &testInitFeature{
@@ -258,9 +260,8 @@ func TestPrimaryUtility(t *testing.T) {
 		initClient := sdk.TestSDK(nil, nil)
 		initUtility := initClient.GetUtility()
 		ctx := makeTestCtx(initClient, initUtility, nil)
-		ctx.Options["feature"] = map[string]any{
-			"nofeat": map[string]any{"active": false},
-		}
+		ctx.Optable = nil
+		ctx.Options = atPath(map[string]any{"feature": map[string]any{"nofeat": map[string]any{"active": false}}})
 
 		initCalled := false
 		feature := &testInitFeature{
@@ -278,7 +279,8 @@ func TestPrimaryUtility(t *testing.T) {
 
 	t.Run("fetcher-live", func(t *testing.T) {
 		calls := []map[string]any{}
-		liveClient := newClient(map[string]any{
+		liveClient := newClient(atPath(map[string]any{
+			"auth": map[string]any{"active": false},
 			"base": "http://localhost:8080",
 			"system": map[string]any{
 				"fetch": func(url string, fetchdef map[string]any) (map[string]any, error) {
@@ -286,7 +288,7 @@ func TestPrimaryUtility(t *testing.T) {
 					return map[string]any{"status": 200, "statusText": "OK"}, nil
 				},
 			},
-		})
+		}))
 		liveUtility := liveClient.GetUtility()
 		ctx := liveUtility.MakeContext(map[string]any{
 			"opname":  "load",
@@ -309,14 +311,15 @@ func TestPrimaryUtility(t *testing.T) {
 
 	t.Run("fetcher-blocked-test-mode", func(t *testing.T) {
 		// Create a live SDK then set mode to test (not using TestSDK, which installs test feature)
-		blockedClient := newClient(map[string]any{
+		blockedClient := newClient(atPath(map[string]any{
+			"auth": map[string]any{"active": false},
 			"base": "http://localhost:8080",
 			"system": map[string]any{
 				"fetch": func(url string, fetchdef map[string]any) (map[string]any, error) {
 					return map[string]any{}, nil
 				},
 			},
-		})
+		}))
 		blockedClient.Mode = "test"
 
 		blockedUtility := blockedClient.GetUtility()
@@ -363,7 +366,7 @@ func TestPrimaryUtility(t *testing.T) {
 		}))
 		defer server.Close()
 
-		liveClient := newClient(map[string]any{"base": server.URL})
+		liveClient := newClient(atPath(map[string]any{"base": server.URL, "auth": map[string]any{"active": false}}))
 		liveUtility := liveClient.GetUtility()
 		ctx := liveUtility.MakeContext(map[string]any{
 			"opname":  "load",
@@ -454,12 +457,18 @@ func TestPrimaryUtility(t *testing.T) {
 		}
 		credentials := []string{"authorization", "cookie", "x-api-key", "private-token", "x-acme-auth"}
 
-		// The secret is registered as a caller's is: it is the client's apikey.
+		// The secret is registered as a caller's is: it is the client's
+		// credential, or a clean value where the client takes none.
 		fetch := func(cleanactive bool, path string, fetchdef map[string]any) (int, []arrival) {
 			t.Helper()
-			liveClient := newClient(map[string]any{
-				"base": apiURL, "apikey": secret, "clean": map[string]any{"active": cleanactive},
-			})
+			opts := credential(secret)
+			opts["base"] = apiURL
+			opts["auth"] = map[string]any{"active": false}
+			opts["clean"] = map[string]any{"active": cleanactive}
+			if 0 == len(slotIds(schemeOf(nil))) {
+				opts["clean"] = map[string]any{"active": cleanactive, "values": []any{secret}}
+			}
+			liveClient := newClient(atPath(opts))
 			liveUtility := liveClient.GetUtility()
 			ctx := liveUtility.MakeContext(map[string]any{"opname": "load"}, liveClient.GetRootCtx())
 			mu.Lock()
@@ -563,7 +572,7 @@ func TestPrimaryUtility(t *testing.T) {
 	})
 
 	t.Run("fetcher-getonly-guard", func(t *testing.T) {
-		liveClient := newClient(map[string]any{"base": "http://127.0.0.1:9"})
+		liveClient := newClient(atPath(map[string]any{"base": "http://127.0.0.1:9", "auth": map[string]any{"active": false}}))
 		liveUtility := liveClient.GetUtility()
 		ctx := liveUtility.MakeContext(map[string]any{
 			"opname":  "create",
@@ -677,12 +686,62 @@ func TestPrimaryUtility(t *testing.T) {
 		}
 	})
 
+	t.Run("makeFetchDef-compact-body", func(t *testing.T) {
+		ctx := makeTestFullCtx(client, utility)
+		ctx.Spec = sdk.NewSpec(map[string]any{
+			"base": "http://localhost:8080", "prefix": "", "path": "items", "suffix": "",
+			"params": map[string]any{}, "query": map[string]any{}, "headers": map[string]any{},
+			"method": "POST", "step": "start",
+			"body": map[string]any{"thing": map[string]any{"items": []any{1, true, map[string]any{"box": "a  b"}}}},
+		})
+		ctx.Result = sdk.NewResult(map[string]any{})
+
+		fetchdef, err := utility.MakeFetchDef(ctx)
+		if err != nil {
+			t.Fatalf("should not be error: %v", err)
+		}
+		if want := `{"thing":{"items":[1,true,{"box":"a  b"}]}}`; fetchdef["body"] != want {
+			t.Errorf("expected %s, got %v", want, fetchdef["body"])
+		}
+
+		// A string or bytes on a point that declares no JSON body go as given.
+		for _, given := range []any{"{\n  \"box\": 1\n}", []byte("{\n  }")} {
+			ctx.Spec.Body = given
+			fetchdef, err = utility.MakeFetchDef(ctx)
+			if err != nil {
+				t.Fatalf("should not be error: %v", err)
+			}
+			if fmt.Sprintf("%T %q", given, given) != fmt.Sprintf("%T %q", fetchdef["body"], fetchdef["body"]) {
+				t.Errorf("expected %q as given, got %q", given, fetchdef["body"])
+			}
+		}
+	})
+
+	t.Run("makeFetchDef-number-digits", func(t *testing.T) {
+		ctx := makeTestFullCtx(client, utility)
+		ctx.Spec = sdk.NewSpec(map[string]any{
+			"base": "http://localhost:8080", "prefix": "", "path": "items", "suffix": "",
+			"params": map[string]any{}, "query": map[string]any{}, "headers": map[string]any{},
+			"method": "POST", "step": "start",
+			"body": map[string]any{"n": []any{1234567.89, 0.1234567890123456, int64(9007199254740993)}},
+		})
+		ctx.Result = sdk.NewResult(map[string]any{})
+
+		fetchdef, err := utility.MakeFetchDef(ctx)
+		if err != nil {
+			t.Fatalf("should not be error: %v", err)
+		}
+		if want := `{"n":[1234567.89,0.1234567890123456,9007199254740993]}`; fetchdef["body"] != want {
+			t.Errorf("expected %s, got %v", want, fetchdef["body"])
+		}
+	})
+
 	t.Run("makeOptions-basic", func(t *testing.T) {
 		runsection(t, "makeOptions", func(args ...any) (any, error) {
 			in, _ := args[0].(map[string]any)
 			ctx := utility.MakeContext(map[string]any{
-				"options": in["options"],
-				"config":  in["config"],
+				"options": core.ToMapAny(in["options"]),
+				"config":  core.ToMapAny(in["config"]),
 			}, nil)
 			ctx.Client = client
 			ctx.Utility = utility
@@ -693,7 +752,7 @@ func TestPrimaryUtility(t *testing.T) {
 	t.Run("makeRequest-basic", func(t *testing.T) {
 		runsection(t, "makeRequest", func(args ...any) (any, error) {
 			ctx := omniCtx(args[0], client, utility)
-			ctx.Options = client.OptionsMap()
+			ctx.Options = client.Options()
 
 			_, err := utility.MakeRequest(ctx)
 			if err != nil {
@@ -787,7 +846,7 @@ func TestPrimaryUtility(t *testing.T) {
 
 		runsection(t, "makeSpec", func(args ...any) (any, error) {
 			ctx := omniCtx(args[0], specClient, specUtility)
-			ctx.Options = specClient.OptionsMap()
+			ctx.Options = specClient.Options()
 
 			_, err := utility.MakeSpec(ctx)
 			if err != nil {
@@ -861,7 +920,11 @@ func TestPrimaryUtility(t *testing.T) {
 			}
 
 			ctx := omniCtx(args[0], client, utility)
-			paramdef := args[1]
+			// The corpus names the parameter; param takes its record.
+			paramdef := core.ToParamDef(args[1])
+			if name, ok := args[1].(string); ok {
+				paramdef = &core.ParamDef{Name: name}
+			}
 
 			result := utility.Param(ctx, paramdef)
 
@@ -874,19 +937,39 @@ func TestPrimaryUtility(t *testing.T) {
 	t.Run("prepareAuth-basic", func(t *testing.T) {
 		// Read from the config, never from a probe: a probe that finds no
 		// credential is the regression this section exists to catch.
-		if options, _ := sdk.MakeConfig()["options"].(map[string]any); nil == options["auth"] {
+		if nil == atHome(core.ToMapAny(sdk.MakeConfig()["options"]))["auth"] {
 			t.Skip("this SDK's config declares no auth, so it places no credential")
 		}
 
-		setupOpts := getSpec(primary, "prepareAuth", "DEF", "setup", "a")
+		// The case sends its key as given: a scheme that encodes or signs it cannot.
+		setup := getSpec(primary, "prepareAuth", "DEF", "setup", "a")
+		setupOpts := keyed(setup, raw...)
+		if nil == setupOpts {
+			if nil == keyed(setup) {
+				t.Skip(unkeyed)
+			}
+			t.Skip(unraw)
+		}
 		authClient := sdk.TestSDK(nil, setupOpts)
 		authUtility := authClient.GetUtility()
 
 		// The corpus writes the credential as `headers.authorization`: a
 		// PLACEHOLDER each runner points at the container and name this API
-		// actually uses. plAuthCredential (pipeline_test.go, same package)
-		// discovers both by running PrepareAuth once.
-		cred := plAuthCredential(t)
+		// actually uses, where the client's own PrepareAuth places it on a
+		// blank spec.
+		cred := func() *plAuthCred {
+			ctx := plCtx(authClient, authUtility, nil)
+			ctx.Spec = sdk.NewSpec(map[string]any{"step": "s"})
+			if _, err := authUtility.PrepareAuth(ctx); err != nil {
+				return nil
+			}
+			for _, where := range []string{"headers", "query"} {
+				for name := range plAuthBag(ctx.Spec, where) {
+					return &plAuthCred{where: where, name: name}
+				}
+			}
+			return nil
+		}()
 		if cred == nil {
 			t.Fatal("prepareAuth placed no credential in headers or query")
 		}
@@ -901,6 +984,10 @@ func TestPrimaryUtility(t *testing.T) {
 
 		runsection(t, "prepareAuth", func(args ...any) (any, error) {
 			ctx := omniCtx(args[0], authClient, authUtility)
+			// The client's own option table, scheme and all.
+			if _, given := core.ToMapAny(args[0])["options"]; !given {
+				ctx.Options = nil
+			}
 
 			_, err := utility.PrepareAuth(ctx)
 			if err != nil {
@@ -1040,6 +1127,109 @@ func TestPrimaryUtility(t *testing.T) {
 			return result, nil
 		})
 	})
+
+	// A codec section a project's corpus has not pulled yet is skipped, as is
+	// one for a codec this SDK was generated without: its model has no such point.
+	runcodec := func(t *testing.T, name string, kind string, present bool, subject any) {
+		t.Helper()
+		section, _ := primary[name].(map[string]any)
+		cases, _ := section[kind].(map[string]any)
+		if nil == cases {
+			t.Skipf("this project's test.json has no %s.%s section", name, kind)
+		}
+		if !present {
+			t.Skipf("this SDK was generated without the codec %s.%s needs", name, kind)
+		}
+		if set, _ := cases["set"].([]any); 0 == len(set) {
+			t.Fatalf("test corpus section '%s.%s' is EMPTY", name, kind)
+		}
+		run.RunSet(t, cases, subject)
+	}
+
+	for _, kind := range []string{"form", "multipart", "raw"} {
+		kind := kind
+		present := true
+		switch kind {
+		case "form":
+			present = nil != utility.Codec.Form
+		case "multipart":
+			present = nil != utility.Codec.Multipart
+		}
+		t.Run("body-"+kind, func(t *testing.T) {
+			fixed := *utility
+			fixed.MultipartBoundary = func(*sdk.Context) string { return "BOUNDARY" }
+			runcodec(t, "prepareBody", kind, present, func(args ...any) (any, error) {
+				ctx := omniCtx(args[0], client, &fixed)
+				ctx.Reqdata, _ = codecSourced(client, ctx.Reqdata).(map[string]any)
+				ctx.Reqmatch, _ = codecSourced(client, ctx.Reqmatch).(map[string]any)
+				ctx.Spec = sdk.NewSpec(map[string]any{"headers": map[string]any{}})
+				body := fixed.PrepareBody(ctx)
+				if err, failed := body.(error); failed {
+					return nil, err
+				}
+				out := map[string]any{"body": codecLatin1(body)}
+				if ctype, ok := ctx.Spec.Headers["content-type"]; ok {
+					out["type"] = ctype
+				}
+				return out, nil
+			})
+		})
+	}
+
+	t.Run("resbody-raw", func(t *testing.T) {
+		runcodec(t, "resultBody", "raw", nil != utility.Codec.Raw, func(args ...any) (any, error) {
+			ctx := omniCtx(args[0], client, utility)
+			if respMap, ok := args[0].(map[string]any)["response"].(map[string]any); ok {
+				ctx.Response.Body = codecSourced(client, respMap["body"])
+			}
+			utility.ResultBody(ctx)
+			if nil != ctx.Result.Err {
+				return nil, ctx.Result.Err
+			}
+			omniSyncCtx(args[0], ctx)
+			if transfer := ctx.Ctrl.Transfer; nil != transfer && nil != transfer.Bytes {
+				ctrl, _ := args[0].(map[string]any)["ctrl"].(map[string]any)
+				if tm, ok := ctrl["transfer"].(map[string]any); ok {
+					tm["bytes"] = codecLatin1(transfer.Bytes)
+				}
+			}
+			return nil, nil
+		})
+	})
+
+	t.Run("fetchdef-encoded", func(t *testing.T) {
+		runcodec(t, "makeFetchDef", "encoded", true, func(args ...any) (any, error) {
+			ctx := omniCtx(args[0], client, utility)
+			ctx.Spec.Body = codecSourced(client, ctx.Spec.Body)
+			byurl := *utility
+			byurl.MakeUrl = func(ctx *sdk.Context) (string, error) { return ctx.Spec.Url, nil }
+			ctx.Utility = &byurl
+			fetchdef, err := byurl.MakeFetchDef(ctx)
+			if err != nil {
+				return nil, err
+			}
+			out := map[string]any{}
+			for k, v := range fetchdef {
+				out[k] = v
+			}
+			out["body"] = codecLatin1(fetchdef["body"])
+			return out, nil
+		})
+	})
+
+	t.Run("clean-binary", func(t *testing.T) {
+		runcodec(t, "clean", "binary", true, func(args ...any) (any, error) {
+			if 2 != len(args) {
+				return nil, fmt.Errorf("clean: expected 2 args, got %d", len(args))
+			}
+			ctx := omniCtx(codecSourced(client, args[0]), client, utility)
+			if "spec$" == args[1] {
+				return utility.Clean(ctx, map[string]any{
+					"headers": ctx.Spec.Headers, "body": ctx.Spec.Body}), nil
+			}
+			return utility.Clean(ctx, codecSourced(client, args[1])), nil
+		})
+	})
 }
 
 // Helper: test hook feature for featureHook test
@@ -1092,7 +1282,7 @@ func TestPrepareHeadersCookieTypedSlice(t *testing.T) {
 // A typed map is a map to a cookie argument as a typed slice is a list: its
 // keys go out as pairs, and replace the caller's cookies of those names.
 func TestPrepareHeadersCookieTypedMap(t *testing.T) {
-	client := sdk.TestSDK(nil, map[string]any{"headers": map[string]any{"Cookie": "lang=old; theme=dark"}})
+	client := sdk.TestSDK(nil, atPath(map[string]any{"headers": map[string]any{"Cookie": "lang=old; theme=dark"}}))
 	utility := client.GetUtility()
 	ctx := makeTestCtx(client, utility, nil)
 	ctx.Point = map[string]any{
@@ -1175,4 +1365,92 @@ func retargetAuth(node any, cred *plAuthCred) any {
 		return out
 	}
 	return node
+}
+
+// `source$` is a source built by Binary.Bytes, `bytes$` bytes; both latin1.
+// A blob source is a plain one here: the platform has no blob.
+func codecSourced(client *sdk.ElementdemoSDK, val any) any {
+	switch v := val.(type) {
+	case []any:
+		out := make([]any, len(v))
+		for i, item := range v {
+			out[i] = codecSourced(client, item)
+		}
+		return out
+	case map[string]any:
+		if text, ok := v["source$"].(string); ok {
+			opts := map[string]any{}
+			for _, key := range []string{"name", "type"} {
+				if s, ok := v[key].(string); ok {
+					opts[key] = s
+				}
+			}
+			return client.Binary.Bytes(codecBytes(text), opts)
+		}
+		if text, ok := v["bytes$"].(string); ok {
+			return codecBytes(text)
+		}
+		out := make(map[string]any, len(v))
+		for k, item := range v {
+			out[k] = codecSourced(client, item)
+		}
+		return out
+	}
+	return val
+}
+
+func codecBytes(latin1 string) []byte {
+	out := []byte{}
+	for _, r := range latin1 {
+		out = append(out, byte(r))
+	}
+	return out
+}
+
+func codecLatin1(body any) any {
+	data, ok := body.([]byte)
+	if !ok {
+		return body
+	}
+	runes := make([]rune, len(data))
+	for i, b := range data {
+		runes[i] = rune(b)
+	}
+	return string(runes)
+}
+
+// The options a case gives, by id or by a former path, where this SDK sets
+// them, with what MakeOptions returns; an error naming an option by a former
+// name names it by today's.
+func translatedCorpus(spec map[string]any) {
+	for _, name := range fcKeys(spec) {
+		section, _ := spec[name].(map[string]any)
+		setup := core.ToMapAny(core.ToMapAny(section["DEF"])["setup"])
+		for key, opts := range setup {
+			setup[key] = translated(core.ToMapAny(opts))
+		}
+		for _, group := range section {
+			set, _ := core.ToMapAny(group)["set"].([]any)
+			for _, item := range set {
+				kase := core.ToMapAny(item)
+				if nil == kase {
+					continue
+				}
+				in := core.ToMapAny(kase["in"])
+				for _, holder := range []map[string]any{core.ToMapAny(kase["ctx"]), in, core.ToMapAny(in["config"])} {
+					if options, ok := holder["options"].(map[string]any); ok {
+						holder["options"] = translated(options)
+					}
+				}
+				if match := core.ToMapAny(kase["match"]); "makeOptions" == name && nil != match["out"] {
+					if out, ok := match["out"].(map[string]any); ok {
+						match["out"] = translated(out)
+					}
+				}
+				if text, ok := kase["err"].(string); ok {
+					kase["err"] = renamedText(text)
+				}
+			}
+		}
+	}
 }

@@ -12,18 +12,36 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
+import java.security.GeneralSecurityException;
+import java.security.KeyStore;
+import java.security.MessageDigest;
+import java.security.cert.Certificate;
+import java.security.cert.CertificateException;
+import java.security.cert.CertificateFactory;
+import java.security.cert.X509Certificate;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.function.BiFunction;
 import java.util.function.Supplier;
 import java.util.zip.GZIPInputStream;
 import java.util.zip.Inflater;
 import java.util.zip.InflaterInputStream;
+import javax.net.ssl.SSLContext;
+import javax.net.ssl.TrustManager;
+import javax.net.ssl.TrustManagerFactory;
+import javax.net.ssl.X509TrustManager;
 
 import JAVAPACKAGE.core.Context;
+import JAVAPACKAGE.core.SdkClient;
 import JAVAPACKAGE.core.SdkError;
 import JAVAPACKAGE.utility.struct.Struct;
 
@@ -32,17 +50,40 @@ public final class Fetcher {
 
   private Fetcher() {}
 
-  // Clients keyed by proxy. Each HttpClient owns a connection pool and a
-  // selector thread, so one per request reused nothing; one per key pools
-  // across calls. None follows a redirect: followRedirects does.
+  // Clients keyed by proxy and TLS trust. Each HttpClient owns a connection
+  // pool and a selector thread, so one per request reused nothing; one per
+  // key pools across calls. None follows a redirect: followRedirects does.
   private static final ConcurrentHashMap<String, HttpClient> CLIENTS =
       new ConcurrentHashMap<>();
 
-  private static HttpClient clientFor(Map<String, Object> fetchdef) {
+  // The asynchronous send, cancelled once the caller's signal is done.
+  private static <T> HttpResponse<T> sendUntil(HttpClient client, HttpRequest req,
+      HttpResponse.BodyHandler<T> handler, Future<?> signal) throws Exception {
+    CompletableFuture<HttpResponse<T>> pending = client.sendAsync(req, handler);
+    while (true) {
+      if (signal.isDone()) {
+        pending.cancel(true);
+        throw new CancellationException("request aborted");
+      }
+      try {
+        return pending.get(10, TimeUnit.MILLISECONDS);
+      }
+      catch (TimeoutException e) {
+        // Still in flight: look at the signal again.
+      }
+      catch (ExecutionException e) {
+        throw e.getCause() instanceof Exception ? (Exception) e.getCause() : e;
+      }
+    }
+  }
+
+  private static HttpClient clientFor(Map<String, Object> fetchdef, String[] trust) {
     Object praw = fetchdef.get("proxy");
     final String proxy = praw instanceof String ? (String) praw : "";
+    final String pin = null == trust ? "" : trust[0];
+    final String ca = null == trust ? "" : trust[1];
 
-    return CLIENTS.computeIfAbsent(proxy, key -> {
+    return CLIENTS.computeIfAbsent(proxy + "\n" + pin + "\n" + ca, key -> {
       HttpClient.Builder clientb =
           HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER);
       if (!"".equals(proxy)) {
@@ -55,15 +96,102 @@ public final class Fetcher {
           // Unparseable proxy target: direct connection, as the go transport.
         }
       }
+      if (null != trust) {
+        clientb.sslContext(tlsContext(pin, ca));
+      }
       return clientb.build();
     });
+  }
+
+  // The tls option: a SHA-256 pin, bare or colon-paired, and a PEM trusted as
+  // the authority. Empty is unset; null for neither.
+  static String[] tlsTrust(Context ctx) {
+    Object fpraw = Option.option(ctx, Option.OPTION.get("tls.fingerprint"));
+    Object caraw = Option.option(ctx, Option.OPTION.get("tls.ca"));
+    String fingerprint = fpraw instanceof String ? ((String) fpraw).trim() : "";
+    String ca = caraw instanceof String ? ((String) caraw).trim() : "";
+    if (fingerprint.isEmpty() && ca.isEmpty()) {
+      return null;
+    }
+    String pin = fingerprint.toLowerCase(Locale.ROOT);
+    pin = (pin.startsWith("sha256:") ? pin.substring(7) : pin).replace(":", "");
+    if (!fingerprint.isEmpty() && !pin.matches("[0-9a-f]{64}")) {
+      throw ctx.makeError("fetch_tls",
+          Option.path("tls.fingerprint") + " is not a SHA-256 fingerprint of 64 hex digits");
+    }
+    return new String[] {fingerprint.isEmpty() ? "" : pin, ca};
+  }
+
+  // Verification is replaced, never dropped: under a pin the certificate
+  // presented must be the pinned one, which stands in for the trust store and
+  // is still checked for its dates, and the JDK client checks its name as for
+  // any certificate. A ca is the only authority.
+  static SSLContext tlsContext(String pin, String ca) {
+    try {
+      X509TrustManager authority = null;
+      if (!ca.isEmpty()) {
+        KeyStore store = KeyStore.getInstance(KeyStore.getDefaultType());
+        store.load(null, null);
+        int count = 0;
+        for (Certificate cert : CertificateFactory.getInstance("X.509")
+            .generateCertificates(new ByteArrayInputStream(ca.getBytes(StandardCharsets.US_ASCII)))) {
+          store.setCertificateEntry("ca" + count++, cert);
+        }
+        TrustManagerFactory tmf = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
+        tmf.init(store);
+        authority = (X509TrustManager) tmf.getTrustManagers()[0];
+      }
+      final X509TrustManager chained = authority;
+      X509TrustManager trust = pin.isEmpty() ? authority : new X509TrustManager() {
+        public void checkClientTrusted(X509Certificate[] chain, String auth) throws CertificateException {
+          throw new CertificateException("no client certificate is trusted");
+        }
+
+        public void checkServerTrusted(X509Certificate[] chain, String auth) throws CertificateException {
+          if (null == chain || 0 == chain.length) {
+            throw new CertificateException("the server presented no certificate");
+          }
+          if (null != chained) {
+            chained.checkServerTrusted(chain, auth);
+          }
+          if (!pin.equals(sha256Hex(chain[0].getEncoded()))) {
+            throw new CertificateException("the server's certificate is not the one "
+                + Option.path("tls.fingerprint") + " names");
+          }
+          chain[0].checkValidity();
+        }
+
+        public X509Certificate[] getAcceptedIssuers() {
+          return new X509Certificate[0];
+        }
+      };
+      SSLContext context = SSLContext.getInstance("TLS");
+      context.init(null, new TrustManager[] {trust}, null);
+      return context;
+    }
+    catch (GeneralSecurityException | IOException e) {
+      throw new RuntimeException("fetch: tls: " + e.getMessage(), e);
+    }
+  }
+
+  static String sha256Hex(byte[] data) {
+    try {
+      StringBuilder out = new StringBuilder();
+      for (byte b : MessageDigest.getInstance("SHA-256").digest(data)) {
+        out.append(String.format("%02x", b));
+      }
+      return out.toString();
+    }
+    catch (GeneralSecurityException e) {
+      throw new IllegalStateException(e);
+    }
   }
 
   static final String GETONLY_ENV = "VOXGIG_GETONLY_GUARD";
 
   // A GET-only live run refuses any other method before it is sent. The error
   // names the path alone: the query can carry a credential.
-  static SdkError getOnlyRefusal(String fullurl, String method) {
+  public static SdkError getOnlyRefusal(String fullurl, String method) {
     method = method.toUpperCase(java.util.Locale.ROOT);
     if (!"TRUE".equals(System.getenv(GETONLY_ENV)) || "GET".equals(method)) {
       return null;
@@ -125,18 +253,62 @@ public final class Fetcher {
   // where a body would go to another origin, the 3xx is the answer.
   static Map<String, Object> followRedirects(Context ctx, String fullurl,
       Map<String, Object> fetchdef) {
+    boolean raw = ctx != null && "raw".equals(
+        Struct.getprop(Struct.getprop(ctx.point, "response"), "kind"));
+    String[] trust = tlsTrust(ctx);
+    return (Map<String, Object>) followRedirects(ctx, fullurl, fetchdef,
+        (url, def) -> defaultHttpFetch(url, def, trust, raw));
+  }
+
+  private static final List<Integer> FILE_REDIRECT = List.of(301, 302, 307, 308);
+
+  // The hop loop around any fetch. A file transfer, or a request that
+  // carries a file, is held to the hop rule; a supplied fetch is asked not to
+  // follow, and an answer it followed itself is refused.
+  static Object followRedirects(Context ctx, String fullurl, Map<String, Object> fetchdef,
+      BiFunction<String, Map<String, Object>, Object> once) {
     // "manual" (set by the station feature's middleware under a hosts
     // policy) is answered by the 3xx, like any other response.
     boolean manual = "manual".equals(fetchdef.get("redirect"));
     String url = fullurl;
     Map<String, Object> def = fetchdef;
+    boolean left = false;
 
     for (int hops = 0; ; hops++) {
-      Map<String, Object> res = defaultHttpFetch(url, def);
-      Object location = Struct.getprop(res.get("headers"), "location", null);
-      if (manual || !(location instanceof String)
-          || !REDIRECT_STATUS.contains(res.get("status")) || REDIRECT_MAX <= hops) {
+      boolean governed = Transfer.governed(ctx, def);
+      Map<String, Object> asked = def;
+      if (governed && !manual) {
+        asked = new LinkedHashMap<>(def);
+        asked.put("redirect", "manual");
+      }
+      Object res = once.apply(url, asked);
+      Object status = Struct.getprop(res, "status", null);
+
+      // A fetch that followed a redirect itself took the hop out of the rule.
+      Object landed = Struct.getprop(res, "url", null);
+      if (governed && (Boolean.TRUE.equals(Struct.getprop(res, "redirected", null))
+          || (landed instanceof String && !((String) landed).isEmpty()
+              && !sameOrigin((String) landed, url)))) {
+        release(res);
+        throw Transfer.redirectRefused(ctx, statusOf(status),
+            "the transport followed a redirect itself");
+      }
+      if (manual) {
         return res;
+      }
+
+      // A request that carries a file never resolves on a redirect it leaves.
+      boolean filed = Transfer.transferOf(ctx, def) == null && Transfer.carriesFile(ctx)
+          && FILE_REDIRECT.contains(status);
+      Object location = Struct.getprop(Struct.getprop(res, "headers", null), "location", null);
+      if (!(location instanceof String) || !REDIRECT_STATUS.contains(status)
+          || REDIRECT_MAX <= hops) {
+        if (!filed) {
+          return res;
+        }
+        release(res);
+        throw Transfer.redirectRefused(ctx, statusOf(status), !(location instanceof String)
+            ? "it names no location" : "it is past the redirect limit");
       }
 
       URI from;
@@ -144,16 +316,25 @@ public final class Fetcher {
       try {
         from = URI.create(url);
         next = resolveLocation(from, (String) location);
+        if (next.getScheme() == null) {
+          throw new IllegalArgumentException("no scheme");
+        }
       }
       catch (RuntimeException e) {
-        return res;
+        if (!filed) {
+          return res;
+        }
+        release(res);
+        throw Transfer.redirectRefused(ctx, statusOf(status), "its location is not a URL");
       }
 
-      // As the JDK client follows: to the same scheme, or up to https.
-      String scheme = next.getScheme();
-      if (scheme == null
-          || !(scheme.equalsIgnoreCase(from.getScheme()) || "https".equalsIgnoreCase(scheme))) {
-        return res;
+      Map<String, Object> transfer = Transfer.transferOf(ctx, def);
+      if (transfer == null && !Transfer.carriesFile(ctx)) {
+        // As the JDK client follows: to the same scheme, or up to https.
+        String scheme = next.getScheme();
+        if (!(scheme.equalsIgnoreCase(from.getScheme()) || "https".equalsIgnoreCase(scheme))) {
+          return res;
+        }
       }
 
       // As the JDK client rewrites it: a 303, and a 301 or 302 answering a
@@ -161,14 +342,38 @@ public final class Fetcher {
       Object given = def.get("method");
       String method = given instanceof String && !"".equals(given)
           ? ((String) given).toUpperCase(Locale.ROOT) : "GET";
-      int status = (Integer) res.get("status");
-      boolean toget = 303 == status
-          || ("POST".equals(method) && 307 != status && 308 != status);
-      boolean cross = !originOf(next).equals(originOf(from));
+      int code = statusOf(status);
+      boolean toget = 303 == code || ("POST".equals(method) && 307 != code && 308 != code);
+      boolean cross = next.getHost() == null || !originOf(next).equals(originOf(from));
       Object body = toget ? null : def.get("body");
 
+      if (toget && 303 != code && Transfer.carriesFile(ctx)) {
+        release(res);
+        throw Transfer.redirectRefused(ctx, code,
+            "it would send the request again without its file");
+      }
+
+      // A file transfer, or a body that carries a file, decides each hop for itself.
+      if (transfer == null && body != null && Transfer.carriesFile(ctx)) {
+        transfer = Map.of("direction", "write");
+      }
+      if (transfer != null) {
+        if (cross && next.getHost() != null) {
+          Transfer.registerCapability(ctx, next);
+        }
+        Object[] resent = body == null ? new Object[] {null} : Transfer.resendBody(def);
+        String why = Transfer.hopRefusal(ctx, transfer, def, from, next);
+        if (why == null && resent == null) {
+          why = "its body, a stream, cannot be sent again";
+        }
+        if (why != null) {
+          release(res);
+          throw Transfer.redirectRefused(ctx, code, why);
+        }
+        body = resent[0];
+      }
       // A stream is read once, so it cannot be sent again either.
-      if (body != null && (cross || body instanceof InputStream)) {
+      else if (body != null && (cross || body instanceof InputStream)) {
         return res;
       }
 
@@ -189,13 +394,63 @@ public final class Fetcher {
       if (body == null) {
         nextdef.remove("body");
       }
+      else {
+        nextdef.put("body", body);
+      }
+
+      release(res);
+
+      // A signature covers one request, so a hop is signed afresh while the
+      // chain is on its first origin; once it has left, no hop is signed.
+      // A hop the GET-only guard refuses is refused unsigned, as it is sent.
+      left = left || cross;
+      SdkClient.Signer signer = ctx == null || ctx.client == null ? null : ctx.client.signer;
+      if (!left && signer != null
+          && getOnlyRefusal(next.toString(), (String) nextdef.get("method")) == null) {
+        nextdef = signer.sign(ctx, next.toString(), nextdef);
+      }
 
       url = next.toString();
       def = nextdef;
     }
   }
 
+  private static int statusOf(Object status) {
+    return status instanceof Number ? ((Number) status).intValue() : -1;
+  }
+
+  private static boolean sameOrigin(String a, String b) {
+    try {
+      return originOf(URI.create(a)).equals(originOf(URI.create(b)));
+    }
+    catch (RuntimeException e) {
+      return false;
+    }
+  }
+
+  // A hop's answer, followed or refused, lets its body go.
+  private static void release(Object res) {
+    for (String key : List.of("stream", "body")) {
+      Object body = Struct.getprop(res, key, null);
+      if (body instanceof java.io.Closeable) {
+        try {
+          ((java.io.Closeable) body).close();
+        }
+        catch (IOException e) {
+          // Nothing more is read from it either way.
+        }
+      }
+    }
+  }
+
   static Map<String, Object> defaultHttpFetch(String fullurl, Map<String, Object> fetchdef) {
+    return defaultHttpFetch(fullurl, fetchdef, null, false);
+  }
+
+  // A raw success body is left unread, as a stream, for the bounded reader;
+  // every other body is read whole as text, as before.
+  static Map<String, Object> defaultHttpFetch(String fullurl, Map<String, Object> fetchdef,
+      String[] trust, boolean raw) {
     String method = fetchdef.get("method") instanceof String
         ? (String) fetchdef.get("method") : "";
     if ("".equals(method)) {
@@ -217,6 +472,13 @@ public final class Fetcher {
     else if (body instanceof InputStream) {
       InputStream stream = (InputStream) body;
       bodyPublisher = HttpRequest.BodyPublishers.ofInputStream(() -> stream);
+      // The client sets the length itself: a declared one makes the body
+      // fixed-length rather than chunked.
+      Object declared = Struct.getprop(fetchdef.get("headers"), "content-length", null);
+      if (declared instanceof String && ((String) declared).matches("\\d{1,18}")) {
+        bodyPublisher = HttpRequest.BodyPublishers.fromPublisher(bodyPublisher,
+            Long.parseLong((String) declared));
+      }
     }
 
     HttpRequest.Builder reqb;
@@ -226,12 +488,16 @@ public final class Fetcher {
     catch (RuntimeException e) {
       throw new RuntimeException("fetch: invalid url: " + fullurl, e);
     }
+    // A bound in milliseconds, for a caller beneath the timeout feature.
+    if (fetchdef.get("timeout") instanceof Number && 0 < ((Number) fetchdef.get("timeout")).longValue()) {
+      reqb.timeout(java.time.Duration.ofMillis(((Number) fetchdef.get("timeout")).longValue()));
+    }
 
     boolean hasUA = false;
     Object headersRaw = fetchdef.get("headers");
     if (headersRaw instanceof Map) {
       for (Map.Entry<String, Object> h : ((Map<String, Object>) headersRaw).entrySet()) {
-        if (h.getValue() instanceof String) {
+        if (h.getValue() instanceof String && !"content-length".equalsIgnoreCase(h.getKey())) {
           if ("user-agent".equalsIgnoreCase(h.getKey())) {
             hasUA = true;
           }
@@ -250,9 +516,18 @@ public final class Fetcher {
       }
     }
 
-    HttpResponse<String> resp;
+    HttpResponse<?> resp;
+    Object signal = fetchdef.get("signal");
     try {
-      resp = clientFor(fetchdef).send(reqb.build(), decodedText());
+      HttpRequest req = reqb.build();
+      HttpResponse.BodyHandler<?> handler =
+          raw ? HttpResponse.BodyHandlers.ofInputStream() : decodedText();
+      if (signal instanceof Future) {
+        resp = sendUntil(clientFor(fetchdef, trust), req, handler, (Future<?>) signal);
+      }
+      else {
+        resp = clientFor(fetchdef, trust).send(req, handler);
+      }
     }
     catch (Exception e) {
       throw new RuntimeException("fetch: " + e.getMessage(), e);
@@ -269,7 +544,40 @@ public final class Fetcher {
       }
     }
 
-    String bodyText = resp.body() == null ? "" : resp.body();
+    String bodyText;
+    if (raw) {
+      InputStream stream = (InputStream) resp.body();
+      String encoding = String.valueOf(headers.getOrDefault("content-encoding", ""))
+          .trim().toLowerCase(Locale.ROOT);
+      if (resp.statusCode() < 300) {
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("status", resp.statusCode());
+        out.put("statusText", statusText(resp.statusCode()));
+        out.put("headers", headers);
+        out.put("body", decodedStream(stream, encoding));
+        return out;
+      }
+      // An error answer to a file point is read to a bound; the rest is let go.
+      byte[] head;
+      try (InputStream in = stream) {
+        head = in.readNBytes(ResultBody.ERROR_BODY_MAX);
+      }
+      catch (IOException e) {
+        throw new UncheckedIOException(e);
+      }
+      byte[] decoded;
+      try {
+        decoded = decodeBody(head, encoding);
+      }
+      catch (IOException | RuntimeException e) {
+        decoded = head;
+      }
+      bodyText = new String(decoded,
+          charsetOf(String.valueOf(headers.getOrDefault("content-type", ""))));
+    }
+    else {
+      bodyText = resp.body() == null ? "" : (String) resp.body();
+    }
     Object parsed = null;
     boolean unreadable = false;
     if (!bodyText.isBlank()) {
@@ -312,6 +620,23 @@ public final class Fetcher {
             }
           });
     };
+  }
+
+  // A compressed stream is undone as it is read, so the bound counts the
+  // body the caller gets.
+  static InputStream decodedStream(InputStream in, String encoding) {
+    try {
+      if ("gzip".equals(encoding) || "x-gzip".equals(encoding)) {
+        return new GZIPInputStream(in);
+      }
+      if ("deflate".equals(encoding)) {
+        return new InflaterInputStream(in);
+      }
+    }
+    catch (IOException e) {
+      throw new UncheckedIOException(e);
+    }
+    return in;
   }
 
   // Deflate is zlib-wrapped, or raw as some servers send it.
@@ -379,35 +704,50 @@ public final class Fetcher {
     }
   }
 
-  static Object fetcher(Context ctx, String fullurl, Map<String, Object> fetchdef) {
+  public static Object fetcher(Context ctx, String fullurl, Map<String, Object> fetchdef) {
     if (!"live".equals(ctx.client.mode)) {
       throw ctx.makeError("fetch_mode_block",
           "Request blocked by mode: \"" + ctx.client.mode
               + "\" (URL was: \"" + fullurl + "\")");
     }
 
-    Map<String, Object> options = ctx.client.optionsMap();
-    if (Boolean.TRUE.equals(Struct.getpath(options,
-        List.of("feature", "test", "active")))) {
+    if (Boolean.TRUE.equals(Option.featureOption(ctx, "test", "active"))) {
       throw ctx.makeError("fetch_test_block",
           "Request blocked as test feature is active"
               + " (URL was: \"" + fullurl + "\")");
     }
 
-    Object sysFetch = Struct.getpath(options, List.of("system", "fetch"));
-    if (sysFetch == Struct.UNDEF) {
-      sysFetch = null;
-    }
+    Object sysFetch = Option.option(ctx, Option.OPTION.get("system.fetch"));
 
-    if (sysFetch == null) {
+    if (sysFetch != null && !(sysFetch instanceof BiFunction)) {
+      throw ctx.makeError("fetch_invalid",
+          Option.path("system.fetch") + " is not a valid function");
+    }
+    Object system = sysFetch;
+
+    // A file transfer is held to its connect and idle limits, whatever sends it.
+    if (Transfer.transferOf(ctx, fetchdef) == null) {
+      return send(ctx, system, fullurl, fetchdef);
+    }
+    Object res = Transfer.timed(ctx, fetchdef, (def) -> send(ctx, system, fullurl, def));
+    if (res instanceof RuntimeException) {
+      throw (RuntimeException) res;
+    }
+    return res;
+  }
+
+  private static Object send(Context ctx, Object system, String fullurl,
+      Map<String, Object> fetchdef) {
+    if (system == null) {
       return followRedirects(ctx, fullurl, fetchdef);
     }
-
-    if (sysFetch instanceof BiFunction) {
-      return ((BiFunction<String, Map<String, Object>, Object>) sysFetch)
-          .apply(fullurl, fetchdef);
+    BiFunction<String, Map<String, Object>, Object> supplied =
+        (BiFunction<String, Map<String, Object>, Object>) system;
+    // A supplied fetch decides redirects for itself, unless the request is
+    // a file transfer or carries a file: then the hop rule holds around it.
+    if (!Transfer.governed(ctx, fetchdef)) {
+      return supplied.apply(fullurl, fetchdef);
     }
-
-    throw ctx.makeError("fetch_invalid", "system.fetch is not a valid function");
+    return followRedirects(ctx, fullurl, fetchdef, supplied);
   }
 }

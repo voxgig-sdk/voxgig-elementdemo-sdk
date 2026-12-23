@@ -1,5 +1,5 @@
 
-import { cmp, each, Content, isAuthActive, packageName, envName, opRequestShape, entityIdField, entityDataIdField, entityOps, safeVarName, exampleVarName, jsKey, listMatchArg, matchExampleItems, requiredItems, jsProp, requestExampleItems, sendsId, fact, seriesList } from '@voxgig/sdkgen'
+import { cmp, each, Content, packageName, opRequestShape, entityIdField, entityDataIdField, entityOps, safeVarName, exampleVarName, listMatchArg, matchExampleItems, requiredItems, requestExampleItems, sendsId, fact, seriesList, entityListVar, hasParamAncestors } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -7,11 +7,15 @@ import {
   nom,
 } from '@voxgig/apidef'
 
-import { exampleValue } from './utility_ts'
+import { exampleValue, quickClient } from './utility_ts'
+
+import { LANG, jsKey, jsProp } from './Language_ts'
 
 
 const ReadmeQuick = cmp(function ReadmeQuick(props: any) {
   const { target, ctx$: { model } } = props
+  const showKey = fact(model.main[KIT], 'quick').readme.key
+  const showSecret = showKey && fact(model.main[KIT], 'auth').secret
   let step = 0
 
   const entity = getModelPath(model, `main.${KIT}.entity`)
@@ -20,29 +24,13 @@ const ReadmeQuick = cmp(function ReadmeQuick(props: any) {
 
   const nestedEntity = Object.values(entity).find((e: any) =>
     e.active !== false &&
-    e.relations && e.relations.ancestors && 0 < e.relations.ancestors.length &&
+    hasParamAncestors(e) &&
     entityOps(e).includes('load') &&
     opRequestShape(e, 'load').items.some((it: any) =>
       !it.optional && it.name !== entityIdField(e))
   ) as any
 
-  // Server variables (a templated server URL) are REQUIRED at construction
-  // — makeOptions refuses rather than request a URL with a literal
-  // `{account_id}` in it — so a quickstart that omits them is a quickstart
-  // that throws on its first line.
-  const svarLines = fact(model.main[KIT], 'server').filter((v: any) => v.required)
-    .map((v: any) => `\n    ${v.name}: '<${v.name}>',`).join('')
-  const serverField = '' === svarLines ? '' :
-    `\n  // Required: this API's server URL is templated on these.\n  server: {${svarLines}\n  },`
-
-  const ctorFields = (isAuthActive(model)
-    ? `\n  apikey: process.env.${envName(model)}_APIKEY,${
-      fact(model.main[KIT], 'auth').secret ? `\n  secret: process.env.${envName(model)}_SECRET,` : ''}`
-    : '') + serverField
-
-  const ctor = '' === ctorFields
-    ? `new ${model.const.Name}SDK()`
-    : `new ${model.const.Name}SDK({${ctorFields}\n})`
+  const ctor = quickClient(model, showKey, showSecret)
 
   Content(`### ${++step}. Create a client
 
@@ -57,7 +45,7 @@ const client = ${ctor}
 
   if (exampleEntity) {
     const eName = nom(exampleEntity, 'Name')
-    const eVar = exampleVarName(eName.toLowerCase(), 'ts')
+    const eVar = exampleVarName(eName.toLowerCase(), LANG)
     const article = /^[aeiou]/i.test(eName) ? 'an' : 'a'
     const opnames = entityOps(exampleEntity)
     const idF = entityIdField(exampleEntity)
@@ -75,9 +63,9 @@ resolves to entities, not raw records. Iterate them directly, and call
 \`.data()\` on one for the record it holds:
 
 \`\`\`ts
-const ${eVar}s = await client.${eName}().list(${listMatchArg('ts', exampleEntity)})
+const ${entityListVar(eVar, LANG)} = await client.${eName}().list(${listMatchArg(LANG, exampleEntity)})
 
-for (const ${eVar} of ${eVar}s) {
+for (const ${eVar} of ${entityListVar(eVar, LANG)}) {
   console.log(${eVar}.data())
 }
 \`\`\`
@@ -87,7 +75,7 @@ for (const ${eVar} of ${eVar}s) {
 
     if (nestedEntity) {
       const neName = nom(nestedEntity, 'Name')
-      const neVar = exampleVarName(neName.toLowerCase(), 'ts')
+      const neVar = exampleVarName(neName.toLowerCase(), LANG)
       const neArticle = /^[aeiou]/i.test(neName) ? 'an' : 'a'
       const loadOp = nestedEntity.op && nestedEntity.op.load
 

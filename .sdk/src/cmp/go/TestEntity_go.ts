@@ -1,4 +1,8 @@
-import { flowSteps, opReachable, fact } from '@voxgig/sdkgen'
+import {
+  flowSteps, opReachable, fact, fileContentDigest, hasLiveScenarios, entityClassName,
+  entityCollection, routeParams, routeDirectPath,
+} from '@voxgig/sdkgen'
+import { flowOwnIdParams, flowRemoveChecked } from '@voxgig/sdkgen'
 
 import {
   flatten,
@@ -24,7 +28,6 @@ import {
   each,
   buildIdNames,
   getMatchEntries,
-  isAuthActive,
   entityDataIdField, entityRecordIdField,
   invalidRequest,
   liveFlowNeeds, liveStrict, liveStrictNote,
@@ -66,48 +69,31 @@ const TestEntity = cmp(function TestEntity(props: any) {
   const hasList = opReachable((entity.op as any)?.list, [])
 
   const basicflow: ModelEntityFlow | undefined =
-    getModelPath(model, `main.${KIT}.flow.Basic${nom(entity, 'Name')}Flow`)
-  if (null == basicflow || true !== basicflow.active) {
+    getModelPath(model, `main.${KIT}.flow.Basic${nom(entity, 'Name')}Flow`, { required: false })
+  const fileflow: any =
+    getModelPath(model, `main.${KIT}.flow.File${nom(entity, 'Name')}Flow`, { required: false })
+  const dobasic = null != basicflow && true === basicflow.active
+  const dofile = null != fileflow && true === fileflow.active && 'file' === fileflow.kind &&
+    (null == (entity as any).session || false === (entity as any).session.active)
+  if (!dobasic && !dofile) {
     return
   }
 
   const ENVVAR = fact(model.main[KIT], 'env')
   const PROJUPPER = ENVVAR.prefix
 
-  const authActive = isAuthActive(model)
-  const authSecret = authActive && fact(model.main[KIT], 'auth').secret
-  const apikeyEnvEntry = authActive
-    ? `\n\t\t"${ENVVAR.apikey}":         "",${authSecret ? `\n\t\t"${ENVVAR.secret}":         "",` : ''}`
-    : ''
-  const apikeyLiveField = authActive
-    ? `\n\t\t\t\t"apikey": env["${ENVVAR.apikey}"],${authSecret ? `\n\t\t\t\t"secret": env["${ENVVAR.secret}"],` : ''}`
-    : ''
-
-
-  // A templated server URL (OpenAPI server variables) makes a LIVE client
-  // impossible to construct without values: makeOptions refuses rather than
-  // request a URL with a literal `{account_id}` in it. Taken from the
-  // environment, the same way the apikey is.
-  const svars = fact(model.main[KIT], 'server')
-  const serverEnvEntry = svars
-    .map((v: any) => `\n\t\t"${ENVVAR.server[v.name]}": ${JSON.stringify(v.dflt)},`).join('')
-  const serverLiveField = 0 === svars.length ? '' :
-    `\n\t\t\t\t"server": map[string]any{` +
-    svars.map((v: any) =>
-      `\n\t\t\t\t\t"${v.name}": env["${ENVVAR.server[v.name]}"],`).join('') +
-    `\n\t\t\t\t},`
-
-  const idnames = buildIdNames(entity, basicflow)
+  const idnames = [...new Set([...(dobasic ? buildIdNames(entity, basicflow) : []),
+    ...(dofile ? buildIdNames(entity, fileflow) : [])])]
   const idnamesStr = idnames.map(n => `"${n}"`).join(', ')
 
   // Get all update data entries for alias generation
-  const allSteps = Object.values(flowSteps(basicflow)) as any[]
+  const allSteps = (dobasic ? Object.values(flowSteps(basicflow)) : []) as any[]
   const updateData = Object.entries(Object.assign({}, ...allSteps
     .filter((s: any) => 'update' === s.o || 'patch' === s.o).map((s: any) => s.d || {})))
     .filter(([k]: any) => k !== 'id' && !k.endsWith('$'))
   const aliases = updateData.map(([k, v]: any) => [k, v])
 
-  const genCtx: GenCtx = { model, entity, gomodule, flow: basicflow, PROJUPPER }
+  const genCtx: GenCtx = { model, entity, gomodule, flow: basicflow as ModelEntityFlow, PROJUPPER }
 
   const strict = liveStrict(model, target.name)
   const strictConst = entity.name + 'EntityLiveStrict'
@@ -120,23 +106,29 @@ const TestEntity = cmp(function TestEntity(props: any) {
     Array.isArray(s.s) &&
     s.s.some((sp: any) => sp.apply === 'TextFieldMark'))
 
+  const filetest = dofile ? fileFlowTest(model, entity, fileflow, ENVVAR) : ''
+  const othertests = validateTest(model, entity) + routeTest(model, entity) + filetest
+
+  // Each package a test reads only on some entities is imported only there.
+  // A basic flow always reads core and vs: its create does, and without one
+  // so does the record it takes from the fixture. Without a basic flow they
+  // are read only where the list, validate, route or file test reads them.
+  const gates = dobasic ? liveGates(entity, basicflow) : []
+  const needsOs = dofile || gates.some((gate: any) => gate.getOnly)
+  const needsStrings = hasList || 0 < routeParams((entity.op as any)?.create).length
+  const needsCore = dobasic || hasList || /\bcore\./.test(othertests)
+  const needsVs = dobasic || /\bvs\./.test(othertests)
+
   File({ name: entity.name + '_entity_test.' + target.ext }, () => {
 
     Content(`package sdktest
 
-import (
-	"encoding/json"${needsFmt ? '\n\t"fmt"' : ''}
-	"os"
-	"path/filepath"
-	"runtime"
-	"strings"
+import (${dofile ? '\n\t"context"' : ''}${needsFmt || dofile ? '\n\t"fmt"' : ''}${needsOs ? '\n\t"os"' : ''}${needsStrings ? '\n\t"strings"' : ''}
 	"testing"
-	"time"
 
-	sdk "${gomodule}"
-	"${gomodule}/core"
+	sdk "${gomodule}"${needsCore ? `\n\t"${gomodule}/core"` : ''}${dofile ? `\n\tsdkentity "${gomodule}/entity"` : ''}${needsVs ? `
 
-	vs "${gomodule}/utility/struct"
+	vs "${gomodule}/utility/struct"` : ''}
 )
 
 ${liveStrictNote(strict, '//')}
@@ -186,9 +178,9 @@ ${hasList ? `
 			_, hasStreaming = fm["streaming"]
 		}
 		if hasStreaming {
-			streamSdk := sdk.TestSDK(seed, map[string]any{
+			streamSdk := sdk.TestSDK(seed, atPath(map[string]any{
 				"feature": map[string]any{"streaming": map[string]any{"active": true}},
-			})
+			}))
 			var got []any
 			for si := range streamSdk.${entity.Name}(nil).Stream("list", nil, nil) {
 				if si.Err != nil {
@@ -205,7 +197,10 @@ ${hasList ? `
 			}
 		}
 	})
-${failureTests(model, entity)}` : ''}${validateTest(model, entity)}
+${failureTests(model, entity)}` : ''}${othertests}`)
+
+    if (dobasic) {
+      Content(`
 	t.Run("basic", func(tt *testing.T) {
 		var t testing.TB = tt
 		setup := ${entity.name}BasicSetup(nil)
@@ -268,7 +263,7 @@ ${failureTests(model, entity)}` : ''}${validateTest(model, entity)}
       })
     }
 
-    for (const { getOnly, plan, runs } of liveGates(entity, basicflow)) {
+    for (const { getOnly, plan, runs } of gates) {
       Content(`		if setup.live${getOnly ? ` && os.Getenv(${JSON.stringify(LIVE_GETONLY_ENV)}) == "TRUE"` : ''} {
 ${liveExcludedLines(plan).map((line) => '\t\t\tt.Log(' + JSON.stringify(line) + ')\n').join('')}`)
       if (!runs) {
@@ -290,107 +285,25 @@ ${liveExcludedLines(plan).map((line) => '\t\t\tt.Log(' + JSON.stringify(line) + 
     flowBody(basicflow)
 
     Content(`	})
-}
-
-`)
-
-    // Generate setup function
-    Content(`func ${entity.name}BasicSetup(extra map[string]any) *entityTestSetup {
-	loadEnvLocal()
-
-	_, filename, _, _ := runtime.Caller(0)
-	dir := filepath.Dir(filename)
-
-	entityDataFile := filepath.Join(dir, "..", "${ctx$.stdrep.SDKREL}", ".sdk", "test", "entity", "${entity.name}", "${entity.Name}TestData.json")
-
-	entityDataSource, err := os.ReadFile(entityDataFile)
-	if err != nil {
-		panic("failed to read ${entity.name} test data: " + err.Error())
-	}
-
-	var entityData map[string]any
-	if err := json.Unmarshal(entityDataSource, &entityData); err != nil {
-		panic("failed to parse ${entity.name} test data: " + err.Error())
-	}
-${fixtureIdentity(entity)}
-	options := map[string]any{}
-	options["entity"] = entityData["existing"]
-
-	client := sdk.TestSDK(options, extra)
-
-`)
-
-    Content('\t// Generate idmap via transform, matching TS pattern.\n')
-    Content('\tidmap, _ := vs.Transform(\n')
-    Content('\t\t[]any{' + idnamesStr + '},\n')
-    Content('\t\tmap[string]any{\n')
-    Content('\t\t\t"`$PACK`": []any{"", map[string]any{\n')
-    Content('\t\t\t\t"`$KEY`": "`$COPY`",\n')
-    Content('\t\t\t\t"`$VAL`": []any{"`$FORMAT`", "upper", "`$COPY`"},\n')
-    Content('\t\t\t}},\n')
-    Content('\t\t},\n')
-    Content('\t)\n')
-
-    Content(`
-	// Whether *_ENTID supplied the idmap, read before envOverride consumes it:
-	// without it, the ids a live flow binds are the fixture's synthetic ones.
-	entidEnvRaw := os.Getenv("${ENVVAR.entid[entity.name]}")
-	idmapOverridden := entidEnvRaw != "" && strings.HasPrefix(strings.TrimSpace(entidEnvRaw), "{")
-
-	env := envOverride(map[string]any{
-		"${ENVVAR.entid[entity.name]}": idmap,
-		"${ENVVAR.live}":      "FALSE",
-		"${PROJUPPER}_TEST_EXPLAIN":   "FALSE",${apikeyEnvEntry}${serverEnvEntry}
-	})
-
-	idmapResolved := core.ToMapAny(env["${ENVVAR.entid[entity.name]}"])
-	if idmapResolved == nil {
-		idmapResolved = core.ToMapAny(idmap)
-	}
-`)
-
-    // Add aliases for ancestor field names
-    for (const [key, val] of aliases) {
-      Content(`	// Add ${key} alias for update test.
-	if idmapResolved["${key}"] == nil {
-		idmapResolved["${key}"] = idmapResolved["${val}"]
-	}
 `)
     }
 
-    Content(`
-	if env["${ENVVAR.live}"] == "TRUE" {
-		// An empty map, not a nil one: Merge returns nil when its last entry
-		// is nil, and BasicSetup is normally called with no extras - so a
-		// bare nil silently discarded the apikey and server values below.
-		extraOpts := extra
-		if extraOpts == nil {
-			extraOpts = map[string]any{}
-		}
+    Content(`}
 
-		mergedOpts := vs.Merge([]any{
-			// liveClientOptions() FIRST, so the generated fields below win:
-			// sdk-test-control.json's test.client.options adds to the live
-			// client, it does not redirect it.
-			liveClientOptions(),
-			map[string]any{${apikeyLiveField}${serverLiveField}
-			},
-			extraOpts,
-		})
-		client = newClient(core.ToMapAny(mergedOpts))
-	}
+`)
 
-	live := env["${ENVVAR.live}"] == "TRUE"
-	return &entityTestSetup{
-		client:        client,
-		data:          entityData,
-		idmap:         idmapResolved,
-		env:           env,
-		explain:       env["${PROJUPPER}_TEST_EXPLAIN"] == "TRUE",
-		live:          live,
-		syntheticOnly: live && !idmapOverridden,
-		now:           time.Now().UnixMilli(),
-	}
+    // The setup itself is setupEntity, in the package's setup_test.go.
+    const idfield = entityRecordIdField(entity)
+    Content(`func ${entity.name}BasicSetup(extra map[string]any) *entityTestSetup {
+	return setupEntity(entitySetupSpec{
+		name:    ${JSON.stringify(entity.name)},
+		data:    ${JSON.stringify(entity.Name + 'TestData.json')},
+		entid:   ${JSON.stringify(ENVVAR.entid[entity.name])},
+		idnames: []any{${idnamesStr}},${'id' === idfield ? '' : `
+		idfield: ${JSON.stringify(idfield)},`}${0 === aliases.length ? '' : `
+		aliases: [][2]string{${aliases.map(([key, val]: any) =>
+      `{${JSON.stringify(String(key))}, ${JSON.stringify(String(val))}}`).join(', ')}},`}
+	}, extra)
 }
 `)
   })
@@ -831,12 +744,31 @@ const generateRemove: OpGen = (ctx, step, index) => {
 			"id": ${srcdatavar}[${rid(entity)}],
 		}
 `)
-  parentMatch(step, matchvar)
+  parentMatch(step, matchvar, entity, srcdatavar)
+  const checked = flowRemoveChecked(entity, step)
+  if (checked) {
+    Content(`		if !setup.live {
+			${matchvar}Found, err := ${entvar}.Load(${matchvar}, nil)
+			if err != nil || !liveSameId(core.ToMapAny(entityData(${matchvar}Found))[${rid(entity)}], ${srcdatavar}[${rid(entity)}]) {
+				t.Fatalf("load before remove failed: %v", err)
+			}
+		}
+`)
+  }
   Content(`		_, err ${errOp} ${entvar}.Remove(${matchvar}, nil)
 		if err != nil {
 			t.Fatalf("remove failed: %v", err)
 		}
 `)
+  if (checked) {
+    Content(`		if !setup.live {
+			_, err = ${entvar}.Load(${matchvar}, nil)
+			if nf, ok := err.(interface{ NotFound() bool }); !ok || !nf.NotFound() {
+				t.Fatalf("expected the removed record to be not found: %v", err)
+			}
+		}
+`)
+  }
 }
 
 
@@ -849,20 +781,6 @@ function rid(entity: any): string {
 // A live result is compared on its identity only as the live entity harness does.
 function liveDeclared(compares: boolean): string {
   return compares ? '' : '!setup.live && '
-}
-
-
-// The fixture keeps each record's key in `id`; an entity keeping its identity
-// in another field reads the key from there too.
-function fixtureIdentity(entity: any): string {
-  const field = entityRecordIdField(entity)
-  return 'id' === field ? '' : `
-	for _, rec := range core.ToMapAny(vs.GetPath(entityData, "existing.${entity.name}")) {
-		if recMap := core.ToMapAny(rec); recMap != nil && recMap["id"] != nil {
-			recMap[${JSON.stringify(field)}] = recMap["id"]
-		}
-	}
-`
 }
 
 
@@ -896,11 +814,17 @@ function goIdLit(value: any): string {
 }
 
 
-function parentMatch(step: any, matchvar: string) {
+function parentMatch(step: any, matchvar: string, entity?: any, srcdatavar?: string) {
+  const own = null == srcdatavar ? [] : flowOwnIdParams(entity, step)
   const parents = Object.entries(step.m || {})
     .filter(([k]: any) => k !== 'id' && !k.endsWith('$'))
   for (const [key, val] of parents) {
-    Content(boundMatch(matchvar, key, [key, val as string], '\t\t'))
+    Content(own.includes(key) ? `		if v := ${srcdatavar}["${key}"]; v != nil {
+			${matchvar}["${key}"] = v
+		} else {
+			${matchvar}["${key}"] = ${srcdatavar}[${rid(entity)}]
+		}
+` : boundMatch(matchvar, key, [key, val as string], '\t\t'))
   }
 }
 
@@ -922,7 +846,7 @@ ${indent}}
 function loadMatch(entity: any, step: any, matchvar: string, srcdatavar: string) {
   const route = flowLoadRoute(entity, step)
   if (null == route) {
-    return parentMatch(step, matchvar)
+    return parentMatch(step, matchvar, entity, null == entity.id ? undefined : srcdatavar)
   }
   if (route.offline) {
     parentMatch(step, matchvar)
@@ -1003,9 +927,9 @@ function failureTests(model: Model, entity: ModelEntity): string {
 		}
 
 		if fhHasFeature("rbac") {
-			denied := sdk.TestSDK(nil, map[string]any{
+			denied := sdk.TestSDK(nil, atPath(map[string]any{
 				"feature": map[string]any{"rbac": map[string]any{"active": true, "deny": true}},
-			})
+			}))
 			var denyerr error
 			for si := range denied.${Name}(nil).Stream("list", nil, nil) {
 				if si.Err != nil {
@@ -1034,9 +958,15 @@ function failureTests(model: Model, entity: ModelEntity): string {
 	t.Run("unexpected", func(t *testing.T) {
 		hook := &${entity.name}FailHook{
 			BaseFeature: sdk.BaseFeature{Version: "0.0.1", Name: "failhook", Active: true}}
-		client := sdk.TestSDK(nil, map[string]any{"extend": []any{hook}})
+		client, err := extendedClient(map[string]any{
+			"feature": map[string]any{"test": map[string]any{"active": true}},
+			"extend":  []any{hook},
+		})
+		if nil != err {
+			t.Fatal(err)
+		}
 
-		_, err := client.${Name}(nil).List(nil, nil)
+		_, err = client.${Name}(nil).List(nil, nil)
 		if nil == err || !strings.Contains(err.Error(), "hook failed") {
 			t.Fatalf("expected the hook's failure, got %v", err)
 		}
@@ -1056,7 +986,8 @@ function failureTests(model: Model, entity: ModelEntity): string {
 }
 
 
-// An invalid request fails with validate's own error, before it is sent.
+// An invalid request fails with validate's own error, before it is sent, and
+// a sink that panics leaves that error as it is.
 function validateTest(model: Model, entity: ModelEntity): string {
   const bad = invalidRequest(entity)
   if (null == bad) {
@@ -1070,12 +1001,303 @@ function validateTest(model: Model, entity: ModelEntity): string {
 		if !fhHasFeature("validate") {
 			t.Skip("feature not present in this SDK: validate")
 		}
-		client := sdk.TestSDK(nil, map[string]any{
-			"feature": map[string]any{"validate": map[string]any{"active": true}},
-		})
+		called := 0
+		sink := func(map[string]any) { called++; panic("sink failure") }
+		client := sdk.TestSDK(nil, atPath(map[string]any{
+			"feature": map[string]any{"validate": map[string]any{"active": true, "sink": sink}},
+		}))
 		_, err := client.${entity.Name}(nil).${bad.op[0].toUpperCase() + bad.op.slice(1)}(map[string]any{${args}}, nil)
 		if sdkerr, ok := err.(*${SdkError}); !ok || "validate_failed" != sdkerr.Code {
 			t.Fatalf("expected validate_failed, got %v", err)
+		}
+		if 1 != called {
+			t.Fatalf("expected the sink once, got %d call(s)", called)
+		}
+	})
+`
+}
+
+
+// The entity's file flow: each step moves content the model describes by
+// size and seed, through the slot's handle, a binary field, or the raw body,
+// and a read compares with what the flow wrote and with the digest the
+// generator computed. Steps switched off are left out, as in a basic flow.
+function fileFlowTest(model: any, entity: any, flow: any, ENVVAR: any): string {
+  const Name = entity.Name
+  const cls = entityClassName(entity, entityCollection(model))
+  const steps: any[] = (flowSteps(flow) as any[]).filter((step: any) => false !== step.a)
+  const writes = steps.some((step: any) => 'create' === step.o ||
+    (step.f || []).some((file: any) => 'put' === file.dir))
+  const ops = [...new Set(steps.map((step: any) => step.o))]
+  const created = steps.some((step: any) => 'create' === step.o)
+  const rec = null == entity.id ? '"id"' : rid(entity)
+  const content = (file: any) =>
+    `fileContent(${JSON.stringify(file.content)}, ${Number(file.size)}, ${Number(file.seed)})`
+  const source = (file: any) => 'bytes' === file.content ?
+    `client.Binary.Bytes(${content(file)}, nil)` : `string(${content(file)})`
+  const handle = (file: any) => '' === (file.action ?? '') ? 'Binary()' :
+    `Binary(${JSON.stringify(file.action)})`
+  const unsized = steps.some((step: any) => (step.f || []).some((file: any) =>
+    'get' === file.dir && 'slot' === file.via && null == file.size))
+  const opcall = (op: string) => op.charAt(0).toUpperCase() + op.slice(1)
+
+  const lines: string[] = []
+  each(steps, (step: any) => {
+    const files: any[] = step.f || []
+    const sfx = goVar(step.i?.suffix ?? '')
+    const match = 'map[string]any{' + Object.entries(step.m || {})
+      .filter(([k]) => !k.endsWith('$'))
+      .map(([k, v]) => `${JSON.stringify(k)}: ` + ('id' === k && created ? `record[${rec}]` :
+        `idOf(${JSON.stringify(v)}, ${JSON.stringify(k)})`))
+      .join(', ') + '}'
+    const args = (file: any, key: string, value: string) => `withArgs(${match}, map[string]any{` +
+      ('' === (file.action ?? '') ? '' : `"$action": ${JSON.stringify(file.action)}, `) +
+      `${JSON.stringify(key)}: ${value}})`
+
+    lines.push(`
+		// ${step.o.toUpperCase()}${0 < files.length ? ': ' + files.map((f) =>
+      f.via + ' ' + (f.field ?? (f.action || '(own)')) + ' ' + f.dir).join(', ') : ''}`)
+
+    if ('create' === step.o) {
+      const create = 'create' + sfx
+      lines.push(`		${create} := core.ToMapAny(vs.Clone(vs.GetPath(setup.data, []any{"new", ${JSON.stringify(entity.name)}, ${JSON.stringify(step.i?.ref ?? entity.name + '_ref01')}})))
+		if ${create} == nil {
+			${create} = map[string]any{}
+		}`)
+      for (const [k, v] of Object.entries(step.m || {})) {
+        if (!k.endsWith('$')) lines.push(`		${create}[${JSON.stringify(k)}] = setup.idmap[${JSON.stringify(v)}]`)
+      }
+      for (const file of files) {
+        const key = 'field' === file.via ? file.field : '$body'
+        lines.push(`		${create}[${JSON.stringify(key)}] = ${source(file)}`)
+        if ('' !== (file.action ?? '')) lines.push(`		${create}["$action"] = ${JSON.stringify(file.action)}`)
+      }
+      lines.push(`		${create}Result, err := client.${Name}(nil).Create(${create}, nil)
+		if err != nil {
+			t.Fatalf("create failed: %v", err)
+		}
+		record = core.ToMapAny(entityData(${create}Result))
+		if record == nil || record[${rec}] == nil {
+			t.Fatalf("expected the created record to have an identity: %v", record)
+		}
+		moved += ${files.length}`)
+      return
+    }
+
+    if ('remove' === step.o) {
+      lines.push(`		if _, err := at(${match}).Remove(${match}, nil); err != nil {
+			t.Fatalf("remove failed: %v", err)
+		}`)
+      return
+    }
+
+    for (const file of files) {
+      const got = 'got' + sfx
+      if ('put' === file.dir && 'slot' === file.via) {
+        lines.push(`		if _, err := at(${match}).${handle(file)}.Put(context.Background(), ${source(file)}, nil, nil); err != nil {
+			t.Fatalf("${step.o} put failed: %v", err)
+		}`)
+      }
+      else if ('put' === file.dir && 'text' === file.content) {
+        lines.push(`		if setup.live {
+			if _, err := at(${match}).${opcall(step.o)}(${args(file, '$body', source(file))}, nil); err != nil {
+				t.Fatalf("${step.o} failed: %v", err)
+			}
+		}`)
+      }
+      else if ('put' === file.dir) {
+        lines.push(`		if _, err := at(${match}).${opcall(step.o)}(${args(file, 'field' === file.via ? file.field : '$body', source(file))}, nil); err != nil {
+			t.Fatalf("${step.o} failed: %v", err)
+		}`)
+      }
+      else if ('slot' === file.via) {
+        if (null == file.size) {
+          lines.push(`		if !setup.live {
+			seed(${match}, ${JSON.stringify(file.action ?? '')})
+		}`)
+        }
+        lines.push(`		${got}, err := at(${match}).${handle(file)}.Bytes(context.Background(), nil, nil)
+		if err != nil {
+			t.Fatalf("read failed: %v", err)
+		}`)
+        lines.push(null == file.size ? `		if 0 == len(${got}) {
+			t.Fatal("the read returned no content")
+		}` : `		if string(${got}) != string(${content(file)}) {
+			t.Fatalf("the read returned %d byte(s) that differ from what the flow wrote", len(${got}))
+		}
+		if ${JSON.stringify(fileContentDigest(file.content, file.size, file.seed))} != fileDigest(${got}) {
+			t.Fatal("the read does not match the model's digest of its content")
+		}`)
+      }
+      else {
+        lines.push(`		if setup.live {
+			${got}Result, err := at(${match}).Load(withArgs(${match}, map[string]any{${'' === (file.action ?? '') ? '' :
+          `"$action": ${JSON.stringify(file.action)}`}}), nil)
+			if err != nil {
+				t.Fatalf("load failed: %v", err)
+			}
+			${got}, _ := core.ToMapAny(entityData(${got}Result))["$body"].(string)
+			${null == file.size ? `if "" == ${got} {
+				t.Fatal("the read returned no text")
+			}` : `if ${got} != string(${content(file)}) {
+				t.Fatal("the read returned text that differs from what the flow wrote")
+			}
+			if ${JSON.stringify(fileContentDigest(file.content, file.size, file.seed))} != fileDigest([]byte(${got})) {
+				t.Fatal("the read does not match the model's digest of its content")
+			}`}
+		}`)
+      }
+      // The mock keeps no text body: a text step runs live only.
+      lines.push('text' === file.content ? `		if setup.live {
+			moved++
+		} else {
+			offline++
+		}` : '\t\tmoved++')
+    }
+  })
+
+  return `
+	t.Run("file", func(t *testing.T) {
+		live := os.Getenv(${JSON.stringify(ENVVAR.live)}) == "TRUE"
+		_mode := "unit"
+		if live {
+			_mode = "live"
+		}
+		for _, _op := range []string{${ops.map((o) => JSON.stringify(o)).join(', ')}} {
+			if _shouldSkip, _reason := isControlSkipped("entityOp", "${entity.name}." + _op, _mode); _shouldSkip && !live {
+				t.Skip(_reason)
+				return
+			}
+		}
+${writes ? `		if live && os.Getenv(${JSON.stringify(LIVE_GETONLY_ENV)}) == "TRUE" {
+			t.Skip("GET-only live run: the ${flow.name} flow writes")
+			return
+		}
+` : ''}${hasLiveScenarios(model) ? `		if live {
+			t.Skip("Covered by live operation scenarios")
+			return
+		}
+` : ''}		setup := ${entity.name}BasicSetup(nil)
+		client := setup.client
+		record := map[string]any{}
+		moved, offline := 0, 0
+		_ = record
+
+		// A step's identity: from the created record, else the setup's id map.
+		idOf := func(value string, key string) any {
+			if id, ok := setup.idmap[value]; ok && nil != id {
+				return id
+			}
+			return setup.idmap[key]
+		}
+		_ = idOf
+
+		withArgs := func(match map[string]any, extra map[string]any) map[string]any {
+			out := map[string]any{}
+			for k, v := range match {
+				out[k] = v
+			}
+			for k, v := range extra {
+				out[k] = v
+			}
+			return out
+		}
+		_ = withArgs
+
+		// Each step addresses its record afresh: a read of text replaces an entity's data.
+		at := func(match map[string]any) *sdkentity.${cls} {
+			ent := client.${Name}(nil).(*sdkentity.${cls})
+			ent.Data(withArgs(record, match))
+			ent.Match(match)
+			return ent
+		}
+		_, _ = at, context.Background
+${unsized ? `
+		// Offline, a read of content the flow did not write reads what the mock is
+		// seeded with, under the record it names, or with no id the first by key.
+		seed := func(match map[string]any, slot string) {
+			if "" == slot {
+				slot = "$body"
+			}
+			id := fmt.Sprint(match["id"])
+			if nil == match["id"] {
+				if keys := vs.KeysOf(vs.GetPath(setup.data, "existing.${entity.name}")); 0 < len(keys) {
+					id = keys[0]
+				}
+			}
+			for _, f := range client.Features {
+				if store, ok := f.(interface{ SeedSlots(map[string]any) }); ok {
+					store.SeedSlots(map[string]any{${JSON.stringify(entity.name)}: map[string]any{
+						id: map[string]any{slot: fileContent("bytes", 64, 0)}}})
+				}
+			}
+		}
+` : ''}${lines.join('\n')}
+
+		fmt.Printf("file: ${flow.name} moved %d transfer(s), %d left to a live run\\n", moved, offline)
+	})
+`
+}
+
+
+// A create's path parameters are given on the entity, in the data, or by the
+// client's params option.
+function routeTest(model: Model, entity: ModelEntity): string {
+  const params = routeParams((entity.op as any)?.create)
+  if (0 === params.length) {
+    return ''
+  }
+  const given = params.map((p) => JSON.stringify(p.name) + ': ' + JSON.stringify(p.value)).join(', ')
+  const shown = params.map((p) => JSON.stringify(String(p.value))).join(', ')
+  return `
+	t.Run("create-route", func(t *testing.T) {
+		client := sdk.TestSDK(nil, nil)
+		given := func() map[string]any { return map[string]any{${given}} }
+		dflt := sdk.TestSDK(nil, atPath(map[string]any{"params": given()}))
+		for i, call := range []struct {
+			ent  core.${model.const.Name}EntityBase
+			data map[string]any
+		}{{client.${entity.Name}(given()), map[string]any{}}, {client.${entity.Name}(nil), given()},
+			{dflt.${entity.Name}(nil), map[string]any{}}} {
+			explain := map[string]any{}
+			if _, err := call.ent.Create(call.data, map[string]any{"explain": explain}); err != nil {
+				t.Fatalf("create %d: %v", i, err)
+			}
+			fetchdef, _ := explain["fetchdef"].(map[string]any)
+			url, _ := fetchdef["url"].(string)
+			for _, val := range []string{${shown}} {
+				if !strings.Contains(url, val) {
+					t.Fatalf("create %d: %q lacks %q", i, url, val)
+				}
+			}
+		}
+	})
+${directRouteTest(model, entity)}`
+}
+
+
+// A direct() call of the create's route, written as the API names its
+// placeholders, takes them from the params option under the model's names.
+function directRouteTest(model: Model, entity: ModelEntity): string {
+  const path = routeDirectPath(model, (entity.op as any)?.create)
+  if ('' === path) {
+    return ''
+  }
+  const params = routeParams((entity.op as any)?.create)
+  const given = params.map((p) => JSON.stringify(p.name) + ': ' + JSON.stringify(p.value)).join(', ')
+  const shown = params.map((p) => JSON.stringify(String(p.value))).join(', ')
+  return `
+	t.Run("direct-route", func(t *testing.T) {
+		dflt := sdk.TestSDK(nil, atPath(map[string]any{"params": map[string]any{${given}}}))
+		fetchdef, err := dflt.Prepare(map[string]any{"path": ${JSON.stringify(path)}, "method": "GET"})
+		if err != nil {
+			t.Fatalf("prepare: %v", err)
+		}
+		url, _ := fetchdef["url"].(string)
+		for _, val := range []string{${shown}} {
+			if !strings.Contains(url, val) {
+				t.Fatalf("%q lacks %q", url, val)
+			}
 		}
 	})
 `

@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+import json
 from urllib.parse import quote
 
 from projectname_sdk.config import shared_config
@@ -20,13 +21,27 @@ from projectname_sdk.core.control import ElementdemoControl
 from projectname_sdk.core.error import ElementdemoError
 from projectname_sdk.core.result import ElementdemoResult
 from projectname_sdk.core.spec import ElementdemoSpec
-from projectname_sdk.utility.clean import clean_util, clean_add_util
+from projectname_sdk.utility.clean import clean_add_util, clean_defaults, clean_util, make_clean_config
+
+from test.runner import at_path
 
 
 # True when this SDK was generated with the named feature.
 def has_feature(name):
     feature = shared_config().get("feature")
     return isinstance(feature, dict) and feature.get(name) is not None
+
+
+# A clean registry of the client's own, as make_options builds it, with the
+# given secret values registered and, where given, its own sensitive key names.
+def clean_config(*secrets, keys=None):
+    cleanopts = clean_defaults()
+    if keys is not None:
+        cleanopts["keys"] = keys
+    cleancfg = make_clean_config(cleanopts)
+    for secret in secrets:
+        clean_add_util({"cleancfg": cleancfg}, secret)
+    return cleancfg
 
 
 # A deterministic virtual clock: `now()` advances only when `sleep(ms)` is
@@ -120,14 +135,6 @@ class _Utility:
         self.clean = clean_util
         self.clean_add = clean_add_util
 
-        def param(ctx, name):
-            params = ctx.spec.params if ctx.spec is not None else {}
-            query = ctx.spec.query if ctx.spec is not None else {}
-            val = (params or {}).get(name)
-            return val if val is not None else (query or {}).get(name)
-
-        self.param = param
-
 
 class _Client:
     def __init__(self, mode, options):
@@ -135,15 +142,18 @@ class _Client:
         self.features = []
         self.options = options
 
-    def options_map(self):
-        return self.options
+
+# Which request argument an operation reads, as the generated operation
+# declares it.
+def op_input(op):
+    return "data" if op in ("create", "update", "patch") else "match"
 
 
 class _Op:
     def __init__(self, name, entity):
         self.name = name
         self.entity = entity
-        self.input = "match"
+        self.input = op_input(name)
         self.points = []
         self.alias = None
 
@@ -159,7 +169,8 @@ class _Entity:
 class _Ctx:
     _seq = 0
 
-    def __init__(self, client, utility, op=None, entity=None, ctrl=None):
+    def __init__(self, client, utility, op=None, entity=None, ctrl=None,
+                 reqmatch=None, reqdata=None):
         _Ctx._seq += 1
         self.id = "C" + str(_Ctx._seq)
         self.client = client
@@ -179,6 +190,8 @@ class _Ctx:
         self.response = None
         self.result = None
         self.shared = {}
+        self.reqmatch = reqmatch if reqmatch is not None else {}
+        self.reqdata = reqdata if reqdata is not None else {}
 
     def make_error(self, code, msg):
         return ElementdemoError(code, msg, self)
@@ -188,19 +201,22 @@ class _Ctx:
 # a mini operation pipeline. `features` is a list of {"name", "options"}.
 class Harness:
     def __init__(self, features, server=None, mode="test",
-                 base="http://api.test", headers=None):
+                 base="http://api.test", headers=None, cleancfg=None):
+        self.cleancfg = cleancfg
         self.base = base
         self.headers = headers or {}
         self.server = server if server is not None else default_server()
         self.utility = _Utility(self.server)
-        self.client = _Client(mode, {
+        self.client = _Client(mode, at_path({
             "base": base,
             "headers": dict(self.headers),
             "feature": {},
-        })
+        }))
 
         self.rootctx = _Ctx(self.client, self.utility,
                             op=_Op("root", "_"), entity=None)
+        if cleancfg is not None:
+            self.rootctx.cleancfg = cleancfg
 
         # Instantiate + init the requested features (skipping any not present
         # in this SDK), then fire PostConstruct.
@@ -268,15 +284,22 @@ class Harness:
 
     # Run one operation through the mini pipeline (mirrors the generated
     # entity _run_op: hook, short-circuit, make*, hook, ...).
+    # `sources` are binary field values as the lift leaves them; `fetchdef`
+    # is what a fetch definition carries beyond the request (transfer, reopen).
     def op(self, op="load", entity="widget", method=None, path=None,
-           query=None, headers=None, body=None, ctrl=None):
+           query=None, headers=None, body=None, ctrl=None,
+           reqmatch=None, reqdata=None, sources=None, fetchdef=None):
         opname = op
         method = method or default_method(opname)
 
         ctx = _Ctx(self.client, self.utility,
                    op=_Op(opname, entity),
                    entity=_Entity(entity),
-                   ctrl=ElementdemoControl(ctrl or {}))
+                   ctrl=ElementdemoControl(ctrl or {}),
+                   reqmatch=reqmatch, reqdata=reqdata)
+        if self.cleancfg is not None:
+            ctx.cleancfg = self.cleancfg
+        ctx.sources = sources
 
         self.feature_hook(ctx, "PostConstructEntity")
 
@@ -288,6 +311,8 @@ class Harness:
 
             self.feature_hook(ctx, "PreSpec")
             spec = ctx.out.get("spec")
+            if isinstance(spec, Exception):
+                raise spec
             if spec is None:
                 merged = dict(self.headers)
                 for key, val in (headers or {}).items():
@@ -310,12 +335,18 @@ class Harness:
             response = ctx.out.get("request")
             fetch_err = None
             if response is None:
+                extra = fetchdef
+                body = ctx.spec.body
                 fetchdef = {
                     "url": ctx.spec.url,
                     "method": ctx.spec.method,
                     "headers": ctx.spec.headers,
-                    "body": ctx.spec.body,
+                    # Serialised, as make_fetch_def serialises a structured body.
+                    "body": (json.dumps(body, separators=(",", ":"))
+                             if isinstance(body, (dict, list)) else body),
                 }
+                fetchdef.update(extra or {})
+                ctx.out["fetchdef"] = fetchdef
                 response, fetch_err = self.utility.fetcher(
                     ctx, fetchdef["url"], fetchdef)
             ctx.response = response
@@ -341,6 +372,6 @@ class Harness:
 
 
 def make_client(features, server=None, mode="test",
-                base="http://api.test", headers=None):
+                base="http://api.test", headers=None, cleancfg=None):
     return Harness(features, server=server, mode=mode,
-                   base=base, headers=headers)
+                   base=base, headers=headers, cleancfg=cleancfg)

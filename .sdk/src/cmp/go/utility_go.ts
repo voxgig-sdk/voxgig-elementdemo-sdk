@@ -7,15 +7,27 @@ import {
   canonKey,
   canonScalarKey,
   each,
+  envName,
+  fact,
+  litString,
   opParams,
   exampleVarName,
   names,
+  credentialIds,
+  optionPairs,
+  serverVariableOption,
 } from '@voxgig/sdkgen'
+
+import type { OptionPairs } from '@voxgig/sdkgen'
+
+import { KIT } from '@voxgig/apidef'
 
 import {
   clone,
   walk,
 } from '@voxgig/struct'
+
+import { LANG } from './Language_go'
 
 
 function projectPath(suffix?: string): string {
@@ -74,7 +86,7 @@ function exampleValue(entity: any, op: any, paramName: string, placeholder: stri
 
 function goVarName(name: string): string {
   const pascal = camelify(name)
-  return exampleVarName(pascal.charAt(0).toLowerCase() + pascal.slice(1), 'go')
+  return exampleVarName(pascal.charAt(0).toLowerCase() + pascal.slice(1), LANG)
 }
 
 
@@ -183,6 +195,43 @@ function goFeatureName(feat: any): string {
 }
 
 
+// With an indent, one key per line, as deep as `depth` nests.
+function goObject(pairs: OptionPairs, indent?: string, step: string = '    ',
+  depth: number = Infinity): string {
+  if (null == indent || depth < 1) {
+    return 'map[string]any{' + pairs.map(([k, v]) => litString(LANG, k) + ': ' +
+      (Array.isArray(v) ? goObject(v) : v)).join(', ') + '}'
+  }
+  const inner = indent + step
+  return 'map[string]any{' + pairs.map(([k, v]) => '\n' + inner + litString(LANG, k) + ': ' +
+    (Array.isArray(v) ? goObject(v, inner, step, depth - 1) : v) + ',').join('') + '\n' + indent + '}'
+}
+
+
+function goOptionRef(path: string): string {
+  return 'options' + path.split('.').map((k) => '[' + litString(LANG, k) + ']').join('')
+}
+
+
+// The client a quick start creates: its credential read from the environment
+// where the start shows one, and each server variable the URL has no default
+// for, every option at its path.
+function quickClient(model: any, showKey: boolean, showSecret: boolean, indent: string): string {
+  const svars = fact(model.main[KIT], 'server').filter((v: any) => v.required)
+  const [credId, secretId] = credentialIds(model)
+  const pairs = optionPairs(model, [
+    ...(showKey && null != credId ?
+      [[credId, `os.Getenv("${envName(model)}_APIKEY")`] as [string, any]] : []),
+    ...(showSecret && null != secretId ?
+      [[secretId, `os.Getenv("${envName(model)}_SECRET")`] as [string, any]] : []),
+    ...(0 === svars.length ? [] : [[serverVariableOption(model),
+      svars.map((v: any) => [v.name, `"<${v.name}>"`])] as [string, any]]),
+  ])
+  return 0 === pairs.length ? 'sdk.New()' :
+    `sdk.New${model.const.Name}SDK(${goObject(pairs, indent)})`
+}
+
+
 export {
   goFeatureName,
   clean,
@@ -190,6 +239,9 @@ export {
   formatGoMap,
   formatGoString,
   formatGoValue,
+  goObject,
+  goOptionRef,
   goVarName,
   projectPath,
+  quickClient,
 }

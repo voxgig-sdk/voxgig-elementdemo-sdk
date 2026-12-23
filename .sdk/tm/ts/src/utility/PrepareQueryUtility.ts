@@ -1,10 +1,10 @@
 
 import { Context } from '../types'
 
-import { callArgs } from './ParamUtility'
+import { callArgs, paramDefault } from './ParamUtility'
 
 
-function prepareQuery(ctx: Context) {
+function prepareQuery(ctx: Context): Record<string, any> {
   const utility = ctx.utility
   const struct = utility.struct
   const items = struct.items
@@ -41,17 +41,25 @@ function prepareQuery(ctx: Context) {
     .concat(Array.isArray(point.fields) ? point.fields : [])
     .filter((name: string) => !declared.includes(name))
 
-  const out: any = {}
+  const out: Record<string, any> = {}
   for (let [key, val] of items(reqmatch)) {
     if (null != val && '$action' !== key && !inpath.includes(key) && !elsewhere.includes(key)) {
       out[wire[key] ?? key] = val
     }
   }
 
-  // A create or update passes its query arguments in its data.
+  // A create or update passes its query arguments in its data, and the
+  // client's params option gives one the call does not.
   for (const arg of callArgs(ctx, 'query')) {
-    if (null != arg.val && !inpath.includes(arg.name)) {
-      out[arg.wire] = arg.val
+    if (inpath.includes(arg.name)) {
+      continue
+    }
+    let val = arg.val
+    if (null == val && null == struct.getprop(out, arg.wire)) {
+      val = paramDefault(ctx, arg.name, arg.wire)
+    }
+    if (null != val) {
+      out[arg.wire] = val
     }
   }
 

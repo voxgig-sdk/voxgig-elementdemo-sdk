@@ -1,5 +1,5 @@
 
-import { cmp, Content, isAuthActive, envName, entityIdField, entityOps, opRequestShape, goModule, listMatchArg, matchExampleItems, requiredItems, litString, fact } from '@voxgig/sdkgen'
+import { cmp, Content, entityIdField, entityOps, opRequestShape, listMatchArg, matchExampleItems, requiredItems, litString, fact, entityListVar, entityItemsPhrase, hasParamAncestors } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -7,7 +7,9 @@ import {
   nom,
 } from '@voxgig/apidef'
 
-import { exampleValue, goVarName } from './utility_go'
+import { exampleValue, goVarName, quickClient } from './utility_go'
+
+import { LANG, goModule } from './Language_go'
 
 
 const ReadmeTopQuick = cmp(function ReadmeTopQuick(props: any) {
@@ -18,23 +20,9 @@ const ReadmeTopQuick = cmp(function ReadmeTopQuick(props: any) {
 
   const exampleEntity = Object.values(entity).find((e: any) => e.active !== false) as any
 
-  const authActive = isAuthActive(model)
-  
-  // Server variables (a templated server URL) are REQUIRED at construction
-  // - the SDK refuses rather than request a URL with a literal
-  // {account_id} in it - so a quickstart that omits them is a quickstart
-  // that fails on its first line.
-  const svars = fact(model.main[KIT], 'server').filter((v: any) => v.required)
-  const goServerField = 0 === svars.length ? '' :
-    `\n    "server": map[string]any{` +
-    svars.map((v: any) => `\n        "${v.name}": "<${v.name}>",`).join('') +
-    `\n    },`
-
-  const ctor = authActive
-    ? `sdk.New${model.const.Name}SDK(map[string]any{\n    "apikey": os.Getenv("${envName(model)}_APIKEY"),${fact(model.main[KIT], 'auth').secret ? `\n    "secret": os.Getenv("${envName(model)}_SECRET"),` : ''}${goServerField}\n})`
-    : ('' === goServerField
-      ? `sdk.New()`
-      : `sdk.New${model.const.Name}SDK(map[string]any{${goServerField}\n})`)
+  const showKey = fact(model.main[KIT], 'quick').top.key
+  const showSecret = showKey && fact(model.main[KIT], 'auth').secret
+  const ctor = quickClient(model, showKey, showSecret, '')
 
   Content(`\`\`\`go
 import sdk "${gomodule}"
@@ -54,12 +42,12 @@ if err != nil {
     let hasCall = false
 
     if (opnames.includes('list')) {
-      Content(`// List all ${eName.toLowerCase()}s (one entity per record; err is non-nil on failure)
-${eVar}s, err := client.${eName}(nil).List(${listMatchArg('go', exampleEntity)}, nil)
+      Content(`// List all ${entityItemsPhrase(eName)} (one entity per record; err is non-nil on failure)
+${entityListVar(eVar, LANG)}, err := client.${eName}(nil).List(${listMatchArg(LANG, exampleEntity)}, nil)
 if err != nil {
     panic(err)
 }
-for _, ${eVar} := range ${eVar}s.([]any) {
+for _, ${eVar} := range ${entityListVar(eVar, LANG)}.([]any) {
     fmt.Println(${eVar}.(sdk.Entity).Data())
 }
 `)
@@ -68,7 +56,7 @@ for _, ${eVar} := range ${eVar}s.([]any) {
 
     const nestedEntity = Object.values(entity).find((e: any) =>
       e.active !== false &&
-      e.relations && e.relations.ancestors && 0 < e.relations.ancestors.length &&
+      hasParamAncestors(e) &&
       entityOps(e).includes('load') &&
       opRequestShape(e, 'load').items.some((it: any) =>
         !it.optional && it.name !== entityIdField(e))
@@ -87,7 +75,7 @@ for _, ${eVar} := range ${eVar}s.([]any) {
         .sort((a: any, b: any) =>
           (a.name === neIdF ? 1 : 0) - (b.name === neIdF ? 1 : 0))
         .map((it: any) =>
-          `${litString('go', it.name)}: ${exampleValue(nestedEntity, neLoadOp, it.name,
+          `${litString(LANG, it.name)}: ${exampleValue(nestedEntity, neLoadOp, it.name,
             it.name === neIdF ? 'example_id' : 'example_' + it.name)}`)
 
       Content(`
@@ -110,7 +98,7 @@ fmt.Println(${neVar}.(sdk.Entity).Data())
           (a.name === idF ? 0 : 1) - (b.name === idF ? 0 : 1))
       const loadArg = 0 < loadItems.length
         ? `map[string]any{${loadItems.map((it: any) =>
-          `${litString('go', it.name)}: ${exampleValue(exampleEntity, exampleEntity.op && exampleEntity.op.load, it.name,
+          `${litString(LANG, it.name)}: ${exampleValue(exampleEntity, exampleEntity.op && exampleEntity.op.load, it.name,
             it.name === idF ? 'example_id' : 'example_' + it.name)}`).join(', ')}}`
         : 'nil'
       Content(`// Load a specific ${eName.toLowerCase()} (returns the entity; err is non-nil on failure)

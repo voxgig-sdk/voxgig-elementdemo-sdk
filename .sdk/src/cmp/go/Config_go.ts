@@ -11,10 +11,11 @@ import {
   each,
   configDefinition,
   configReprSetting,
-  goModule,
+  configPlaced,
   isConfigData,
   targetFeatures,
   templateSafe,
+  JSON_LANG,
 } from '@voxgig/sdkgen'
 
 
@@ -32,6 +33,8 @@ import {
   goFeatureName,
 } from './utility_go'
 
+import { LANG, goModule } from './Language_go'
+
 
 const Config = cmp(async function Config(props: any) {
   const ctx$ = props.ctx$
@@ -39,29 +42,27 @@ const Config = cmp(async function Config(props: any) {
 
   const model: Model = ctx$.model
 
-  const entity = getModelPath(model, `main.${KIT}.entity`)
   const feature = targetFeatures(model, target)
 
   const headers = getModelPath(model, `main.${KIT}.config.headers`) || {}
 
   const { def: configDef, json } = configDefinition(model, target.name)
-  const configJson = templateSafe('json', json)
-  const asData = isConfigData(configJson, configReprSetting(model))
+  const configJson = templateSafe(JSON_LANG, json)
+  const asData = isConfigData(configJson, configReprSetting(model)) ||
+    configPlaced(model, target.name)
 
   const auth = configDef.options.auth
   const server = configDef.options.server
   const baseUrl = configDef.options.base
 
   const serverBlock = null == server ? '' :
-    '\t\t\t"server": map[string]any{\n' +
-    Object.entries(server).map(([name, dflt]: [string, any]) => `\t\t\t\t${JSON.stringify(name)}: ${JSON.stringify(dflt)},\n`).join('') +
-    '\t\t\t},\n'
+    '\t\t\t"server": map[string]any{\n\t\t\t\t"variable": map[string]any{\n' +
+    Object.entries(server.variable).map(([name, dflt]: [string, any]) => `\t\t\t\t\t${JSON.stringify(name)}: ${JSON.stringify(dflt)},\n`).join('') +
+    '\t\t\t\t},\n\t\t\t},\n'
 
   const authBlock = null != auth
     ? `			"auth": map[string]any{
-				"prefix": "${auth.prefix}",${auth.basic ? `
-				"basic": true,` : ''}${null == auth.in ? '' : `
-				"in": "${auth.in}",`}${null == auth.name ? '' : `
+				"prefix": "${auth.prefix}",${null == auth.name ? '' : `
 				"name": "${auth.name}",`}
 			},\n`
     : ''
@@ -196,19 +197,10 @@ func MakeConfig() map[string]any {
 		"options": map[string]any{
 			"base": "${baseUrl}",
 ${serverBlock}${authBlock}			"headers": ${formatGoMap(headers, 3)},
-			"entity": map[string]any{
-`)
-
-    each(entity, (entity: any) => {
-      Content(`				"${entity.name}": map[string]any{},
-`)
-    })
-
-    Content(`			},
 		},
-		"entity": ${templateSafe('go', formatGoMap(
+		"entity": ${templateSafe(LANG, formatGoMap(
 configDef.entity, 2))},
-	}
+${constructEntries(configDef)}	}
 }
 `)
     }
@@ -266,6 +258,22 @@ func makeFeature(name string) Feature {
 `)
   })
 })
+
+
+
+// The servers a caller names, the options a client is refused without, the
+// options that set its credential, and the security schemes it can choose
+// between.
+function constructEntries(configDef: any): string {
+  return (null == configDef.servers ? '' :
+    `\t\t"servers": ${templateSafe(LANG, formatGoMap(configDef.servers, 2))},\n`) +
+    (null == configDef.credential ? '' :
+      `\t\t"credential": ${formatGoMap(configDef.credential, 2)},\n`) +
+    (null == configDef.needs ? '' :
+      `\t\t"needs": ${formatGoMap(configDef.needs, 2)},\n`) +
+    (null == configDef.schemes ? '' :
+      `\t\t"schemes": ${templateSafe(LANG, formatGoMap(configDef.schemes, 2))},\n`)
+}
 
 
 export {

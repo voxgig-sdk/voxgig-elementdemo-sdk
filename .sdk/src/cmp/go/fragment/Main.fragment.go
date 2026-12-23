@@ -14,6 +14,20 @@ type ProjectNameSDK struct {
 	utility  *Utility
 	Features []Feature
 	rootctx  *Context
+	// Builds the file sources a binary field or a raw body takes.
+	Binary BinaryMaker
+	// The active binary feature, set by its Init.
+	binarySeam BinarySeam
+	// Signs a redirect hop the transport follows; set by a signing feature.
+	Signer func(ctx *Context, fullurl string, fetchdef map[string]any) (map[string]any, error) `json:"-"`
+}
+
+func (sdk *ProjectNameSDK) BinarySeam() BinarySeam {
+	return sdk.binarySeam
+}
+
+func (sdk *ProjectNameSDK) SetBinarySeam(seam BinarySeam) {
+	sdk.binarySeam = seam
 }
 
 func NewProjectNameSDK(options map[string]any) (*ProjectNameSDK, error) {
@@ -21,6 +35,7 @@ func NewProjectNameSDK(options map[string]any) (*ProjectNameSDK, error) {
 		Mode:     "live",
 		Features: []Feature{},
 	}
+	sdk.Binary = BinaryMaker{client: sdk}
 
 	sdk.utility = NewUtility()
 
@@ -40,47 +55,89 @@ func NewProjectNameSDK(options map[string]any) (*ProjectNameSDK, error) {
 	}
 	sdk.options = opts
 
-	if vs.GetPath(sdk.options, []any{"feature", "test", "active"}) == true {
+	rootctx := sdk.rootctx
+
+	if true == FeatureOption(rootctx, "test", "active") {
 		sdk.Mode = "test"
 	}
 
-	sdk.rootctx.Options = sdk.options
+	// A copy, as the context is the caller's to reach: the client reads its
+	// table, and Options() copies the map the table was read from.
+	sdk.rootctx.Options = vs.Clone(sdk.options).(map[string]any)
 
 	// Add features in the resolved order (MakeOptions puts an explicit array
 	// order first, else defaults to test-first). Ordering matters: the `test`
 	// feature installs the base mock transport and the features whose model
 	// declares `transport: 'wrap'` wrap whatever is current, so `test`
 	// must be added before them to sit at the base of the chain.
-	featureOpts := ToMapAny(vs.GetProp(sdk.options, "feature"))
-	if featureOpts != nil {
-		if fo, ok := vs.GetPath(sdk.options, []any{"__derived__", "featureorder"}).([]any); ok {
-			for _, n := range fo {
-				fname, _ := n.(string)
-				fopts := ToMapAny(featureOpts[fname])
-				if fopts != nil {
-					if active, ok := fopts["active"]; ok {
-						if ab, ok := active.(bool); ok && ab {
-							sdk.utility.FeatureAdd(sdk.rootctx, makeFeature(fname))
-						}
-					}
-				}
+	active := func(fname string) bool {
+		return true == FeatureOption(rootctx, fname, "active")
+	}
+	// An extend feature is active by its option, else by its own flag.
+	extActive := func(feat Feature) bool {
+		if ab, ok := FeatureOption(rootctx, feat.GetName(), "active").(bool); ok {
+			return ab
+		}
+		return feat.GetActive()
+	}
+
+	extList, _ := Option(rootctx, OPTION["extend"]).([]any)
+	carried := func(fname string) Feature {
+		for _, f := range extList {
+			if feat, ok := f.(Feature); ok && feat.GetName() == fname {
+				return feat
 			}
+		}
+		return nil
+	}
+
+	placed := map[Feature]bool{}
+	featureorder, _ := Option(rootctx, DERIVED.FeatureOrder).([]string)
+	for _, fname := range featureorder {
+		if !active(fname) {
+			continue
+		}
+		gen := makeFeature(fname)
+		// An active name with no generated class is legal when an
+		// extend-supplied instance carries that name (station's adopt
+		// path): the instance takes the slot the order gives its name.
+		if gen == nil || gen.GetName() != fname {
+			if feat := carried(fname); feat != nil {
+				placed[feat] = true
+				sdk.utility.FeatureAdd(sdk.rootctx, feat)
+				continue
+			}
+		}
+		sdk.utility.FeatureAdd(sdk.rootctx, gen)
+	}
+
+	for _, f := range extList {
+		if feat, ok := f.(Feature); ok && !placed[feat] && extActive(feat) {
+			sdk.utility.FeatureAdd(sdk.rootctx, feat)
 		}
 	}
 
-	// Add extension features.
-	if extend := vs.GetProp(sdk.options, "extend"); extend != nil {
-		if extList, ok := extend.([]any); ok {
-			for _, f := range extList {
-				if feat, ok := f.(Feature); ok {
-					sdk.utility.FeatureAdd(sdk.rootctx, feat)
-				}
-			}
-		}
+	// A signer wraps the base transport wherever it sits in the order: it
+	// inits after the last base feature and before every wrapping one.
+	role := func(f Feature) any {
+		return vs.GetPath(config, []any{"feature", f.GetName(), "transport"})
 	}
-
-	// Initialize features.
+	rest, signers := []Feature{}, []Feature{}
 	for _, f := range sdk.Features {
+		if "sign" == role(f) {
+			signers = append(signers, f)
+		} else {
+			rest = append(rest, f)
+		}
+	}
+	at := 0
+	for i, f := range rest {
+		if "base" == role(f) {
+			at = i + 1
+		}
+	}
+	ordered := append(append(append([]Feature{}, rest[:at]...), signers...), rest[at:]...)
+	for _, f := range ordered {
 		sdk.utility.FeatureInit(sdk.rootctx, f)
 	}
 
@@ -105,7 +162,7 @@ func (sdk ProjectNameSDK) MarshalJSON() ([]byte, error) {
 	return json.Marshal(map[string]any{"name": "ProjectName"})
 }
 
-func (sdk *ProjectNameSDK) OptionsMap() map[string]any {
+func (sdk *ProjectNameSDK) Options() map[string]any {
 	out := vs.Clone(sdk.options)
 	if om, ok := out.(map[string]any); ok {
 		return om
@@ -143,8 +200,6 @@ func (sdk *ProjectNameSDK) Prepare(fetchargs map[string]any) (map[string]any, er
 		"ctrl":   ctrl,
 	}, sdk.rootctx)
 
-	options := sdk.options
-
 	path, _ := vs.GetProp(fetchargs, "path").(string)
 	method, _ := vs.GetProp(fetchargs, "method").(string)
 	if method == "" {
@@ -152,17 +207,13 @@ func (sdk *ProjectNameSDK) Prepare(fetchargs map[string]any) (map[string]any, er
 	}
 	method = strings.ToUpper(method)
 
-	allowMethodVal := vs.GetPath(options, []any{"allow", "method"})
-	if !Allowed(allowMethodVal, method) {
-		allowMethod, _ := allowMethodVal.(string)
-		return nil, ctx.MakeError("spec_method_allow",
-			"Method \""+method+"\" not allowed by SDK option allow.method value: \""+allowMethod+"\"")
+	if !Allows(Option(ctx, DERIVED.AllowMethod), method) {
+		allowMethod := AllowText(Option(ctx, OPTION["allow.method"]))
+		return nil, ctx.MakeError("spec_method_allow", "Method \""+method+
+			"\" not allowed by SDK option "+OptionPath("allow.method")+" value: \""+allowMethod+"\"")
 	}
 
-	params := ToMapAny(vs.GetProp(fetchargs, "params"))
-	if params == nil {
-		params = map[string]any{}
-	}
+	params := utility.DirectParams(ctx, path, ToMapAny(vs.GetProp(fetchargs, "params")))
 	query := ToMapAny(vs.GetProp(fetchargs, "query"))
 	if query == nil {
 		query = map[string]any{}
@@ -170,9 +221,9 @@ func (sdk *ProjectNameSDK) Prepare(fetchargs map[string]any) (map[string]any, er
 
 	headers := utility.PrepareHeaders(ctx)
 
-	base, _ := vs.GetProp(options, "base").(string)
-	prefix, _ := vs.GetProp(options, "prefix").(string)
-	suffix, _ := vs.GetProp(options, "suffix").(string)
+	base, _ := Option(ctx, OPTION["base"]).(string)
+	prefix, _ := Option(ctx, OPTION["path.prefix"]).(string)
+	suffix, _ := Option(ctx, OPTION["path.suffix"]).(string)
 
 	ctx.Spec = NewSpec(map[string]any{
 		"base":    base,
@@ -231,15 +282,15 @@ func (sdk *ProjectNameSDK) Direct(fetchargs map[string]any) (map[string]any, err
 
 // Is this raw-access op permitted by the SDK's allow.op option?
 func (sdk *ProjectNameSDK) opAllowed(op string) bool {
-	return Allowed(vs.GetPath(sdk.options, []any{"allow", "op"}), op)
+	return Allows(Option(sdk.rootctx, DERIVED.AllowOp), op)
 }
 
 func (sdk *ProjectNameSDK) opDenied(op string) map[string]any {
-	allowOp, _ := vs.GetPath(sdk.options, []any{"allow", "op"}).(string)
+	allowOp := AllowText(Option(sdk.rootctx, OPTION["allow.op"]))
 	return map[string]any{
 		"ok": false,
 		"err": fmt.Errorf("ProjectNameSDK: %s: operation not allowed by"+
-			" SDK option allow.op value: \"%s\"", op, allowOp),
+			" SDK option %s value: \"%s\"", op, OptionPath("allow.op"), allowOp),
 	}
 }
 
@@ -278,6 +329,10 @@ func (sdk *ProjectNameSDK) rawRequest(fetchargs map[string]any) (map[string]any,
 	fetched, fetchErr := utility.Fetcher(ctx, url, fetchdef)
 
 	if fetchErr != nil {
+		// A transport may return an answer beside its error.
+		if fm, ok := fetched.(map[string]any); ok {
+			LetGo(fm["stream"], fm["body"])
+		}
 		return map[string]any{"ok": false, "err": sdk.cleanErr(ctx, fetchErr)}, nil
 	}
 
@@ -326,6 +381,14 @@ func (sdk *ProjectNameSDK) rawRequest(fetchargs map[string]any) (map[string]any,
 			"status":  status,
 			"headers": headers,
 			"data":    jsonData,
+		}
+		// Bytes are not text: decoding them would invent characters.
+		text, isText := vs.GetProp(fm, "body").(string)
+		if noBody {
+			text, isText = "", true
+		}
+		if isText && !IsBinaryResponse(nil, HeaderValue(headers, "content-type")) {
+			out["text"] = text
 		}
 		if bodyErr != nil {
 			out["err"] = sdk.cleanErr(ctx, bodyErr)
@@ -403,7 +466,10 @@ func TestSDK(testopts map[string]any, sdkopts map[string]any) *ProjectNameSDK {
 	testopts = vs.Clone(testopts).(map[string]any)
 	testopts["active"] = true
 
-	vs.SetPath(sdkopts, []any{"feature", "test"}, testopts)
+	vs.SetPath(sdkopts, OptionPath("feature")+".test", map[string]any{})
+	for key, val := range testopts {
+		vs.SetPath(sdkopts, FeaturePath("test", key), val)
+	}
 
 	sdk, err := NewProjectNameSDK(sdkopts)
 	if err != nil {
