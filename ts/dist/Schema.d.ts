@@ -170,9 +170,9 @@ declare const OPTSPEC: {
             variable?: undefined;
             param?: undefined;
             next?: undefined;
+            ops?: undefined;
             start?: undefined;
             limit?: undefined;
-            ops?: undefined;
         } | {
             active: (string | {
                 min: number;
@@ -210,13 +210,13 @@ declare const OPTSPEC: {
             next: (string | string[] | {
                 min: number;
             })[];
+            ops: (string | {
+                min: number;
+            })[];
             start: (string | {
                 min: number;
             })[];
             limit: (string | {
-                min: number;
-            })[];
-            ops: (string | {
                 min: number;
             })[];
             min?: undefined;

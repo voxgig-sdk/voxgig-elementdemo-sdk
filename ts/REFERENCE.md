@@ -749,13 +749,13 @@ Paging.
 | `firstVar` | `'first'` |
 | `limitParam` | `'limit'` |
 | `next` | `'auto'` |
+| `ops` | `['list']` |
 | `pageParam` | `'page'` |
 | `startPage` | `1` |
 
 | Option | Type |
 |---|---|
 | `limit` | number |
-| `ops` | list |
 
 These take no default: the feature behaves one way when you supply them and
 another when you do not.

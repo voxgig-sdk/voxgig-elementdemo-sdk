@@ -13,6 +13,7 @@ declare class Spec {
     url?: string;
     path?: string;
     authquery: string[];
+    followed: boolean;
     constructor(specmap: Record<string, any>);
 }
 export { Spec, };

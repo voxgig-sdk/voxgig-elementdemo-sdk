@@ -712,13 +712,13 @@ Paging.
 | `firstVar` | `'first'` |
 | `limitParam` | `'limit'` |
 | `next` | `'auto'` |
+| `ops` | `['list']` |
 | `pageParam` | `'page'` |
 | `startPage` | `1` |
 
 | Option | Type |
 |---|---|
 | `limit` | number |
-| `ops` | list |
 
 Set `feature.paging.active` to enable it, then override any of the options above.
 
