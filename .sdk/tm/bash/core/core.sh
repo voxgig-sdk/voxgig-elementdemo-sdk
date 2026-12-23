@@ -106,6 +106,29 @@ _projectname_refused() {
   return 0
 }
 
+# A feature switched on that this SDK does not generate, as a JSON error
+# on stderr with feature_unknown, as the other targets' constructors refuse
+# it: nothing would read its switch. True when every switch is known.
+_projectname_feature_known() {
+  local var f known name generated
+  for var in $(compgen -v PROJECTENV_FEATURE_); do
+    case "$var" in *_ACTIVE) ;; *) continue ;; esac
+    _projectname_truthy "${!var}" || continue
+    known=1
+    for f in "${PROJECTNAME_SDK_FEATURES[@]:-}"; do
+      [ -n "$f" ] && [ "$var" = "$(_projectname_option_var "feature.${f}.active")" ] && known=0
+    done
+    [ 1 = "$known" ] || continue
+    name=${var#PROJECTENV_FEATURE_}
+    name=$(printf '%s' "${name%_ACTIVE}" | tr '[:upper:]' '[:lower:]')
+    generated=$(printf '%s\n' "${PROJECTNAME_SDK_FEATURES[@]:-}" | grep -v '^$' | sort | paste -sd, - | sed 's/,/, /g')
+    _projectname_error "feature_unknown" \
+      "${PROJECTNAME_SDK_TITLE}: no feature is named '${name}': the SDK generates ${generated:-none}"
+    return 1
+  done
+  return 0
+}
+
 # Test mode: either switch, the client's test.active or the test
 # feature's own, as the other targets read them.
 _projectname_test_mode() {
@@ -170,8 +193,15 @@ projectname_request() {
   local RESULT_BODY="" RESULT_STATUS=""
 
   # The variables a caller set at keys an option has left fail the request
-  # before anything else runs, as the other targets' constructors do.
+  # before anything else runs, then a server variable with no value, then a
+  # feature this SDK does not generate: the order the other targets'
+  # constructors refuse in.
   _projectname_refused || return 1
+  local base=""
+  if ! _projectname_test_mode; then
+    base=$(_projectname_base) || return 1
+  fi
+  _projectname_feature_known || return 1
 
   local CURL_ARGS=()
   _projectname_hooks PreRequest
@@ -187,8 +217,6 @@ projectname_request() {
       return 1
     fi
   else
-    local base
-    base=$(_projectname_base) || return 1
     local url="${base}${REQ_PATH}"
     [ -n "$REQ_QUERY" ] && url="${url}?${REQ_QUERY}"
 

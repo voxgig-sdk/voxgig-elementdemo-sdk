@@ -103,6 +103,12 @@ such as `PROJECTENV_USERNAME`, and this target's spelling before sdkgen 5:
 such as `PROJECTENV_ELEMENTCARD_ACTIVE`. The entry script lists them
 (`PROJECTNAME_SDK_REFUSED`).
 
+Then, outside test mode, a server variable with no value fails with
+`server_var_required`, and a feature switched on that this SDK does not
+generate, such as `PROJECTENV_FEATURE_CACHE_ACTIVE=1`, fails with
+`feature_unknown`, naming the features it does generate: the order the
+other targets' constructors refuse in.
+
 ## Features
 
 Features hook the request pipeline by defining
@@ -136,8 +142,9 @@ bash bash/test/run.sh
 The runner seeds the offline store from the shared fixtures in
 `.sdk/test/entity/` and drives every generated entity operation, plus the
 elementcard render, against it. It also checks each variable the option
-table refuses, and sends one live request through a stand-in for curl to
-pin the credential's move to `access.token`.
+table refuses and a feature it does not generate, and sends one live
+request through a stand-in for curl to pin the credential's move to
+`access.token`.
 
 ## Regeneration
 

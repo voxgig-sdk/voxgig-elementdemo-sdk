@@ -257,6 +257,28 @@ if declare -F _projectname_refused > /dev/null 2>&1; then
   done
   echo "option table: refused $_refusals variable(s)"
 
+  # A feature this SDK does not generate fails when switched on, naming the
+  # features it does generate. One switched off, or one it generates, does
+  # not, and a variable the table refuses is refused first.
+  _generated=$(printf '%s\n' "${PROJECTNAME_SDK_FEATURES[@]:-}" | grep -v '^$' | sort | paste -sd, - |
+    sed 's/,/, /g')
+  _err=$( (export PROJECTENV_FEATURE_NOSUCH_ACTIVE=true; _projectname_feature_known) 2>&1 >/dev/null )
+  t "a feature this SDK does not generate is refused" "$(jq -r '.error' <<< "$_err")" "feature_unknown"
+  t "the refusal names the features it generates" "$(jq -r '.message' <<< "$_err")" \
+    "ProjectName: no feature is named 'nosuch': the SDK generates ${_generated}"
+  (export PROJECTENV_FEATURE_NOSUCH_ACTIVE=false; _projectname_feature_known) 2>/dev/null
+  t "a feature switched off is no refusal" "$?" "0"
+  (export "$(_projectname_option_var "feature.${PROJECTNAME_SDK_FEATURES[0]}.active")=true"
+   _projectname_feature_known) 2>/dev/null
+  t "a feature this SDK generates is no refusal" "$?" "0"
+  _first=${PROJECTNAME_SDK_REFUSED[0]%%|*}
+  _code=${PROJECTNAME_SDK_REFUSED[0]#*|}
+  _code=${_code%%|*}
+  _err=$( (export PROJECTENV_TEST_ACTIVE=true PROJECTENV_FEATURE_NOSUCH_ACTIVE=true "$_first=sample"
+           projectname_request GET /x "" "" x load '{}') 2>&1 >/dev/null | head -c 2000 )
+  t "a refused variable is refused before an unknown feature" \
+    "$(jq -rs '.[0].error' <<< "$_err")" "$_code"
+
   # This project moves the bearer token from its id, `token`, to
   # `access.token` (.sdk/model/project.aontu). Both halves of the move, on
   # a live request with curl stubbed: the new key's variable carries the
