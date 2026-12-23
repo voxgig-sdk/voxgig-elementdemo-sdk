@@ -490,6 +490,27 @@ function unusedCases() {
     }
     console.log('lists: ' + lists.map((e) => e.path).join(', ') + ' replaced whole');
 });
+// A caller's `__proto__` key is a key of its map, whether a default lies
+// beneath it or not, and writes onto no prototype.
+(0, node_test_1.test)('construction: a __proto__ key writes onto no prototype', () => {
+    const owned = () => JSON.parse('{"__proto__":{"polluted":"yes"}}');
+    const config = { ...CONFIG, options: JSON.parse(JSON.stringify(CONFIG.options)) };
+    (0, index_1.place)(config.options, (0, index_1.pathOf)('headers'), { 'x-probe': 'on' });
+    const given = owned();
+    (0, index_1.place)(given, (0, index_1.pathOf)('headers'), owned());
+    (0, index_1.place)(given, (0, index_1.pathOf)('auth.active'), false);
+    let code;
+    try {
+        made(given, config);
+    }
+    catch (err) {
+        code = err.code;
+    }
+    const polluted = Object.prototype.hasOwnProperty.call(Object.prototype, 'polluted');
+    delete Object.prototype.polluted;
+    (0, node_assert_1.strictEqual)(polluted, false, 'a __proto__ key wrote onto Object.prototype');
+    (0, node_assert_1.ok)(null == code || 'options_invalid' === code, 'refused as ' + code);
+});
 // What one request of a client of these options carried.
 async function sentWith(options) {
     const seen = [];
