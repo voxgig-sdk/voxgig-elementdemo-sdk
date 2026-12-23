@@ -3,6 +3,8 @@ Object.defineProperty(exports, "__esModule", { value: true });
 const node_test_1 = require("node:test");
 const node_assert_1 = require("node:assert");
 const __1 = require("..");
+const OptionUtility_1 = require("../dist/utility/OptionUtility");
+const index_1 = require("./utility/index");
 const struct = __1.stdutil.struct;
 function err(code, msg) {
     const e = new Error(msg);
@@ -34,6 +36,7 @@ function base(over) {
         out: {},
         op: { name: 'load', entity: 'x' },
         ...over,
+        ...(undefined === over?.options ? {} : { options: (0, index_1.atPath)(over.options) }),
     };
 }
 // A utility view whose fetcher is overridden (for makeRequest tests).
@@ -41,9 +44,10 @@ function utilWith(fetcher) {
     return Object.assign(Object.create(__1.stdutil), { fetcher });
 }
 (0, node_test_1.describe)('pipeline:makePoint + makeSpec', () => {
-    const allow = { op: 'load,list,create,update,remove', method: 'GET,PUT,POST,PATCH,DELETE' };
+    const allow = { op: ['load', 'list', 'create', 'update', 'remove'],
+        method: ['GET', 'PUT', 'POST', 'PATCH', 'DELETE'] };
     (0, node_test_1.test)('makePoint rejects a disallowed operation', () => {
-        const ctx = base({ op: { name: 'nope', points: [] }, options: { allow: { op: 'load' } } });
+        const ctx = base({ op: { name: 'nope', points: [] }, options: { allow: { op: ['load'] } } });
         (0, node_assert_1.strictEqual)(__1.stdutil.makePoint(ctx).code, 'point_op_allow');
     });
     (0, node_test_1.test)('makePoint rejects an operation with no endpoints', () => {
@@ -62,14 +66,30 @@ function utilWith(fetcher) {
     (0, node_test_1.test)('an allow list names whole operations, in any case', () => {
         const point = { method: 'GET', parts: ['a'] };
         const op = { name: 'load', points: [point] };
-        (0, node_assert_1.strictEqual)(__1.stdutil.makePoint(base({ op, options: { allow: { op: 'reload,unload' } } })).code, 'point_op_allow');
-        (0, node_assert_1.strictEqual)(__1.stdutil.makePoint(base({ op, options: { allow: { op: 'list, LOAD' } } })), point);
+        (0, node_assert_1.strictEqual)(__1.stdutil.makePoint(base({ op, options: { allow: { op: ['reload', 'unload'] } } })).code, 'point_op_allow');
+        (0, node_assert_1.strictEqual)(__1.stdutil.makePoint(base({ op, options: { allow: { op: ['list', ' LOAD'] } } })), point);
+    });
+    (0, node_test_1.test)('an allow list entry may name an action: <entity>.<op>:<action>', () => {
+        const plain = { method: 'GET', parts: ['episode', '{id}'], select: { exist: ['id'] } };
+        const audio = { method: 'GET', parts: ['episode', '{id}', 'audio'],
+            select: { exist: ['id'], $action: 'audio' } };
+        const point = (allow, reqmatch) => __1.stdutil.makePoint(base({
+            op: { name: 'load', entity: 'episode', input: 'match', points: [plain, audio] },
+            options: { allow: { op: [allow] } },
+            reqmatch, match: {},
+        }));
+        const AUDIO = { $action: 'audio', id: 'e1' };
+        (0, node_assert_1.strictEqual)(point('episode.load:audio', AUDIO), audio);
+        (0, node_assert_1.strictEqual)(point('episode.load:audio', { id: 'e1' }).code, 'point_op_allow');
+        (0, node_assert_1.strictEqual)(point('episode.load:video', AUDIO).code, 'point_op_allow');
+        (0, node_assert_1.strictEqual)(point('episode.load', AUDIO), audio);
+        (0, node_assert_1.strictEqual)(point('load', { id: 'e1' }), plain);
     });
     (0, node_test_1.test)('an allow list names whole methods', () => {
         const ctx = base({
             op: { name: 'update', points: [] },
             point: { method: 'pu', parts: ['a'] },
-            options: { allow: { method: 'GET,PUT' }, base: 'http://x' },
+            options: { allow: { method: ['GET', 'PUT'] }, base: 'http://x' },
         });
         (0, node_assert_1.strictEqual)(__1.stdutil.makeSpec(ctx).code, 'spec_method_allow');
     });
@@ -80,7 +100,7 @@ function utilWith(fetcher) {
 });
 (0, node_test_1.describe)('pipeline:direct', () => {
     (0, node_test_1.test)('direct and graphql answer a method allow.method refuses with a result map', async () => {
-        const sdk = __1.ElementdemoSDK.test({}, { allow: { method: 'GET' } });
+        const sdk = __1.ElementdemoSDK.test({}, (0, index_1.atPath)({ allow: { method: ['GET'] } }));
         const direct = await sdk.direct({ path: '/a', method: 'POST' });
         (0, node_assert_1.strictEqual)(direct.ok, false);
         (0, node_assert_1.strictEqual)(direct.err.code, 'spec_method_allow');
@@ -135,7 +155,7 @@ function utilWith(fetcher) {
     });
     (0, node_test_1.test)('list op wraps resdata into entity instances', () => {
         const made = [];
-        const entity = { make: () => ({ data: (d) => made.push(d) }) };
+        const entity = { make: () => ({ _absorb: (d) => made.push(d) }) };
         const ctx = base({
             op: { name: 'list', entity: 'x' }, entity,
             spec: { step: 's' }, result: { resdata: [{ a: 1 }, { a: 2 }] },
@@ -145,13 +165,102 @@ function utilWith(fetcher) {
         (0, node_assert_1.strictEqual)(made.length, 2);
     });
     (0, node_test_1.test)('an empty list yields an empty resdata array', () => {
-        const ctx = base({ op: { name: 'list', entity: 'x' }, entity: { make: () => ({ data: () => { } }) }, spec: { step: 's' }, result: { resdata: [] } });
+        const ctx = base({ op: { name: 'list', entity: 'x' }, entity: { make: () => ({ _absorb: () => { } }) }, spec: { step: 's' }, result: { resdata: [] } });
         const r = __1.stdutil.makeResult(ctx);
         (0, node_assert_1.deepStrictEqual)(r.resdata, []);
     });
     (0, node_test_1.test)('short-circuits on a preset result', () => {
         const preset = { ok: true };
         (0, node_assert_1.strictEqual)(__1.stdutil.makeResult(base({ out: { result: preset }, spec: {}, result: {} })), preset);
+    });
+});
+// The first entity the client makes, whatever this API names it.
+function anEntity(client) {
+    for (const m of Object.getOwnPropertyNames(Object.getPrototypeOf(client)).sort()) {
+        if (!/^[A-Z]/.test(m) || 'function' !== typeof client[m]) {
+            continue;
+        }
+        try {
+            const ent = client[m]();
+            if (null != ent && 'function' === typeof ent.make) {
+                return ent;
+            }
+        }
+        catch (_e) { }
+    }
+    return null;
+}
+// These records as a list operation's result, shaped by makeResult.
+function listed(client, ent, records) {
+    const utility = client._rootctx.utility;
+    const ctx = utility.makeContext({ opname: 'list' }, ent._entctx);
+    ctx.spec = { step: '' };
+    ctx.result = { ok: false, resdata: records };
+    return utility.makeResult(ctx).resdata;
+}
+const ITEMS = [{ id: 'item0' }, { id: 'item1' }, { id: 'item2' }];
+const isItem = (v) => null != v && 'object' === typeof v && /^item\d$/.test(v.id);
+(0, node_test_1.describe)('pipeline:makeResult holds each listed record once', () => {
+    (0, node_test_1.test)('each record is one entity on the client utility, with each hook once', (t) => {
+        const client = __1.ElementdemoSDK.test();
+        const ent = anEntity(client);
+        if (null == ent) {
+            return t.skip('this SDK has no entity');
+        }
+        const utility = client._rootctx.utility;
+        const fired = [];
+        const hook = utility.featureHook;
+        utility.featureHook = (ctx, name) => (fired.push(name), hook(ctx, name));
+        let copies = 0;
+        const struct = utility.struct;
+        utility.struct = { ...struct, clone: (v) => (copies += isItem(v) ? 1 : 0, struct.clone(v)) };
+        const out = listed(client, ent, ITEMS.map((item) => ({ ...item })));
+        const count = (name) => fired.filter((f) => name === f).length;
+        (0, node_assert_1.deepStrictEqual)([count('PostConstructEntity'), count('SetData'), count('GetData')], [3, 3, 3]);
+        (0, node_assert_1.strictEqual)(copies, 3, 'a listed record was copied ' + copies + ' times for 3 records');
+        for (const e of out) {
+            (0, node_assert_1.strictEqual)(e._utility, utility);
+        }
+        (0, node_assert_1.deepStrictEqual)(out.map((e) => e.data()), ITEMS);
+    });
+    (0, node_test_1.test)("an entity's context makes its maps when first read", (t) => {
+        const ent = anEntity(__1.ElementdemoSDK.test());
+        if (null == ent) {
+            return t.skip('this SDK has no entity');
+        }
+        const ctx = ent._entctx;
+        const own = Object.getOwnPropertyNames(ctx);
+        (0, node_assert_1.deepStrictEqual)(['out', 'data', 'reqdata', 'match', 'reqmatch', 'current']
+            .filter((name) => own.includes(name)), []);
+        for (const name of ['out', 'data', 'reqdata', 'match', 'reqmatch']) {
+            const made = ctx[name];
+            (0, node_assert_1.deepStrictEqual)(made, {});
+            (0, node_assert_1.strictEqual)(ctx[name], made, name + ' is made once');
+        }
+    });
+    (0, node_test_1.test)('an entity sees a utility member the client sets after the entity was made', (t) => {
+        const client = __1.ElementdemoSDK.test();
+        const ent = anEntity(client);
+        if (null == ent) {
+            return t.skip('this SDK has no entity');
+        }
+        const seen = [];
+        const utility = client._rootctx.utility;
+        const hook = utility.featureHook;
+        utility.featureHook = (ctx, name) => (seen.push(name), hook(ctx, name));
+        ent.data({ id: 'item0' });
+        (0, node_assert_1.deepStrictEqual)(seen, ['SetData', 'GetData']);
+    });
+});
+(0, node_test_1.describe)('pipeline:makeContext', () => {
+    (0, node_test_1.test)("contexts that share an opmap keep each entity's operation", () => {
+        const client = __1.ElementdemoSDK.test();
+        const opmap = {};
+        const resolve = (name) => client._rootctx.utility
+            .makeContext({ opname: 'list', entity: { name }, opmap }, client._rootctx).op;
+        const alpha = resolve('alpha');
+        (0, node_assert_1.deepStrictEqual)([alpha.entity, resolve('beta').entity], ['alpha', 'beta']);
+        (0, node_assert_1.strictEqual)(resolve('alpha'), alpha);
     });
 });
 (0, node_test_1.describe)('pipeline:makeRequest', () => {
@@ -182,6 +291,29 @@ function utilWith(fetcher) {
         });
         await __1.stdutil.makeRequest(ctx);
         (0, node_assert_1.ok)(null != ctx.ctrl.explain.fetchdef);
+    });
+    (0, node_test_1.test)('the cleaned explain record keeps the body size, never a sensitive field', async () => {
+        const FIELD = 'CANARY-PW-j4k8m2n6p0';
+        let sent = null;
+        const ctx = base({
+            ctrl: { explain: {} },
+            utility: utilWith(async (_ctx, _url, fetchdef) => {
+                sent = fetchdef.body;
+                return resp(200, {});
+            }),
+            spec: { step: 's', method: 'POST', headers: {}, base: 'http://h', prefix: '', suffix: '',
+                parts: ['a'], body: { password: FIELD, title: 't' } },
+        });
+        await __1.stdutil.makeRequest(ctx);
+        ctx.ctrl.explain.spec = ctx.spec;
+        ctx.result.ok = true;
+        __1.stdutil.done(ctx);
+        const fetchdef = ctx.ctrl.explain.fetchdef;
+        (0, node_assert_1.ok)('string' === typeof sent && sent.includes(FIELD), 'the transport was not handed the field');
+        (0, node_assert_1.ok)(!JSON.stringify(ctx.ctrl.explain).includes(FIELD), 'the explain record carries the field');
+        (0, node_assert_1.strictEqual)(fetchdef.bodySize, sent.length);
+        (0, node_assert_1.ok)(!('body' in fetchdef), 'the explain record keeps the body');
+        (0, node_assert_1.strictEqual)(fetchdef.method, 'POST');
     });
     (0, node_test_1.test)('a fetchdef error surfaces as a response error', async () => {
         const u = Object.assign(Object.create(__1.stdutil), {
@@ -263,64 +395,68 @@ function utilWith(fetcher) {
     });
 });
 (0, node_test_1.describe)('pipeline:feature order', () => {
+    // The config declares each feature named here: makeOptions refuses any other.
     function resolve(feature) {
-        const ctx = { utility: __1.stdutil, options: { feature }, config: { options: {} } };
-        return __1.stdutil.makeOptions(ctx);
+        const config = { options: {}, feature: { cache: {}, metrics: {}, retry: {}, test: {} } };
+        const ctx = { utility: __1.stdutil, options: { feature }, config };
+        const o = __1.stdutil.makeOptions(ctx);
+        return { o, order: (0, OptionUtility_1.option)(ctx, OptionUtility_1.DERIVED.featureorder).join(',') };
     }
     (0, node_test_1.test)('map form is ordered test-first (test is the base transport)', () => {
-        const o = resolve({ metrics: { active: true }, test: { active: true } });
-        (0, node_assert_1.strictEqual)(o.__derived__.featureorder.join(','), 'test,metrics');
+        const { order } = resolve({ metrics: { active: true }, test: { active: true } });
+        (0, node_assert_1.strictEqual)(order, 'test,metrics');
     });
     (0, node_test_1.test)('array form preserves the explicit developer-specified order', () => {
-        const o = resolve([{ name: 'metrics', active: true }, { name: 'test', active: true }]);
-        (0, node_assert_1.strictEqual)(o.__derived__.featureorder.join(','), 'metrics,test');
+        const { o, order } = resolve([{ name: 'metrics', active: true }, { name: 'test', active: true }]);
+        (0, node_assert_1.strictEqual)(order, 'metrics,test');
         // the array is normalized to a map for merge/init, opts preserved
         (0, node_assert_1.strictEqual)(o.feature.metrics.active, true);
         (0, node_assert_1.strictEqual)(o.feature.test.active, true);
     });
     (0, node_test_1.test)('map form with no test orders names deterministically', () => {
-        const o = resolve({ retry: { active: true }, cache: { active: true } });
-        (0, node_assert_1.strictEqual)(o.__derived__.featureorder.join(','), 'cache,retry');
+        const { order } = resolve({ retry: { active: true }, cache: { active: true } });
+        (0, node_assert_1.strictEqual)(order, 'cache,retry');
     });
 });
 (0, node_test_1.describe)('pipeline:makeOptions', () => {
     (0, node_test_1.test)('clients built from one options object keep its maps and see its edits', () => {
         const probe = { x: 1 };
-        const testopts = { active: true };
-        const options = { entity: { probe }, feature: { test: testopts } };
+        const testopts = { active: true, entity: { probe } };
+        const at = (0, index_1.pathOf)('feature.test');
+        const options = {};
+        (0, index_1.place)(options, at, testopts);
         const first = new __1.ElementdemoSDK(options);
-        (0, node_assert_1.strictEqual)(options.entity.probe, probe);
-        (0, node_assert_1.strictEqual)(options.feature.test, testopts);
+        (0, node_assert_1.strictEqual)((0, index_1.walk)(options, at), testopts);
+        (0, node_assert_1.strictEqual)(testopts.entity.probe, probe);
         probe.x = 2;
         const second = new __1.ElementdemoSDK(options);
-        (0, node_assert_1.strictEqual)(second.options().entity.probe.x, 2);
-        (0, node_assert_1.strictEqual)(first.options().entity.probe.x, 1);
+        (0, node_assert_1.strictEqual)((0, index_1.walk)(second.options(), at).entity.probe.x, 2);
+        (0, node_assert_1.strictEqual)((0, index_1.walk)(first.options(), at).entity.probe.x, 1);
     });
     (0, node_test_1.test)('a config option does not reach the caller\'s maps', () => {
-        const options = { entity: { probe: { x: 1 } } };
-        const ctx = { utility: __1.stdutil, options, config: { options: { entity: { probe: { y: 5 } } } } };
-        const o = __1.stdutil.makeOptions(ctx);
-        (0, node_assert_1.strictEqual)(o.entity.probe.x, 1);
-        (0, node_assert_1.strictEqual)(o.entity.probe.y, 5);
-        (0, node_assert_1.deepStrictEqual)(options, { entity: { probe: { x: 1 } } });
+        const options = (0, index_1.atPath)({ headers: { a: '1' } });
+        const ctx = { utility: __1.stdutil, options,
+            config: { options: (0, index_1.atPath)({ headers: { b: '5' } }) } };
+        const o = (0, index_1.atHome)(__1.stdutil.makeOptions(ctx));
+        (0, node_assert_1.strictEqual)(o.headers.a, '1');
+        (0, node_assert_1.strictEqual)(o.headers.b, '5');
+        (0, node_assert_1.deepStrictEqual)(options, (0, index_1.atPath)({ headers: { a: '1' } }));
     });
 });
 // A cookie credential as prepareAuth writes it: `<scheme>=K` for the probe
 // key, with no scheme prefix and nothing else in the bag.
 const COOKIE_PAIR = /^[^=;]+=K$/;
 (0, node_test_1.describe)('pipeline:prepareAuth', () => {
+    // The first scheme decides what goes out: a key or a token as it is, HTTP
+    // Basic the user and password joined and base64-encoded (RFC 7617).
+    const BASIC = 'basic' === (__1.config.schemes || [])[0]?.kind;
+    const b64 = (s) => Buffer.from(s).toString('base64');
+    const sent = (key, pass) => BASIC ? b64(key + ':' + (pass ?? '')) : key;
     function authCtx(options, spec) {
-        return base({ client: { options: () => options }, spec });
+        return base({ client: { options: () => (0, index_1.atPath)(options) }, spec, config: __1.config });
     }
     function bags() {
         return { headers: {}, query: {} };
-    }
-    // `basic: false` is explicit: an HTTP Basic API's generated config carries
-    // `auth.basic: true`, and a client that merges it in takes the Basic
-    // branch, which base64-joins the key with a password rather than placing
-    // the key as it is.
-    function auth(prefix) {
-        return { prefix, basic: false };
     }
     // Run prepareAuth with both containers present and see which one the
     // generated utility writes to, and under what name. Null means this SDK
@@ -343,11 +479,10 @@ const COOKIE_PAIR = /^[^=;]+=K$/;
         }
         return null;
     }
-    const CRED = probe({ apikey: 'K', auth: auth('Bearer') });
-    // Every credential this SDK could possibly place: both credentials and
-    // Basic switched on, so whichever branch the API has, something lands
-    // unless the API is public.
-    const ANY = probe({ apikey: 'K', secret: 'S', auth: { prefix: 'Bearer', basic: true } });
+    const CRED = probe({ ...(0, index_1.credential)('K'), auth: { prefix: 'Bearer' } });
+    // Every credential this SDK could place: each slot its scheme binds set, so
+    // something lands unless the API is public.
+    const ANY = probe({ ...(0, index_1.credential)('K', 'S'), auth: { prefix: 'Bearer' } });
     function placed(options, seed) {
         const spec = bags();
         // Seed what prepareAuth would have written: CRED.pair is the `<scheme>=`
@@ -359,17 +494,22 @@ const COOKIE_PAIR = /^[^=;]+=K$/;
         return null == CRED ? undefined : ctx.spec[CRED.where][CRED.name];
     }
     (0, node_test_1.test)('guards a missing spec', () => {
-        (0, node_assert_1.strictEqual)(__1.stdutil.prepareAuth(authCtx({ auth: auth(''), apikey: 'K' }, null)).code, 'auth_no_spec');
+        (0, node_assert_1.strictEqual)(__1.stdutil.prepareAuth(authCtx({ auth: { prefix: '' }, ...(0, index_1.credential)('K') }, null)).code, 'auth_no_spec');
     });
     // Without this the cases below cannot fail for an SDK whose credential the
     // probe misses: every one of them takes the public-API path instead.
     (0, node_test_1.test)('the probe finds the credential this SDK places', () => {
         (0, node_assert_1.strictEqual)(null != CRED, null != ANY);
+        // A primary scheme that takes options and does not sign places a credential.
+        const first = (__1.config.schemes || [])[0];
+        if (null != first && 'hmac' !== first.kind && 0 < (first.needs || []).length) {
+            (0, node_assert_1.ok)(null != CRED, 'the probe found no credential the ' + first.kind + ' scheme places');
+        }
     });
-    (0, node_test_1.test)('the apikey is placed where this API puts it', () => {
+    (0, node_test_1.test)('the credential is placed where this API puts it', () => {
         if (null == CRED) {
             // A public API places nothing, and that is the whole assertion.
-            (0, node_assert_1.strictEqual)(placed({ apikey: 'K', auth: auth('Bearer') }), undefined);
+            (0, node_assert_1.strictEqual)(placed({ ...(0, index_1.credential)('K'), auth: { prefix: 'Bearer' } }), undefined);
             return;
         }
         (0, node_assert_1.ok)('headers' === CRED.where || 'query' === CRED.where);
@@ -381,35 +521,34 @@ const COOKIE_PAIR = /^[^=;]+=K$/;
         }
         // A header credential is prefix-joined; a query credential is the raw
         // key, because a query parameter has nowhere to put a scheme name.
-        (0, node_assert_1.strictEqual)(CRED.value, 'headers' === CRED.where ? 'Bearer K' : 'K');
+        (0, node_assert_1.strictEqual)(CRED.value, 'headers' === CRED.where ? 'Bearer ' + sent('K') : 'K');
     });
-    (0, node_test_1.test)('a raw apikey (empty prefix) goes in as-is', () => {
-        const raw = null == CRED ? undefined : CRED.pair + 'K';
-        (0, node_assert_1.strictEqual)(placed({ apikey: 'K', auth: auth('') }), raw);
+    (0, node_test_1.test)('a raw credential (empty prefix) goes in as-is', () => {
+        const raw = null == CRED ? undefined : CRED.pair + sent('K');
+        (0, node_assert_1.strictEqual)(placed({ ...(0, index_1.credential)('K'), auth: { prefix: '' } }), raw);
     });
-    (0, node_test_1.test)('an empty apikey drops the credential', () => {
-        (0, node_assert_1.strictEqual)(placed({ apikey: '', auth: auth('Bearer') }, 'stale'), undefined);
+    (0, node_test_1.test)('an empty credential drops it', () => {
+        (0, node_assert_1.strictEqual)(placed({ ...(0, index_1.credential)(''), auth: { prefix: 'Bearer' } }, 'stale'), undefined);
     });
-    (0, node_test_1.test)('a public API (no auth block) drops the credential', () => {
-        (0, node_assert_1.strictEqual)(placed({ apikey: 'K' }, 'stale'), undefined);
+    (0, node_test_1.test)('auth switched off drops the credential', () => {
+        (0, node_assert_1.strictEqual)(placed({ ...(0, index_1.credential)('K'), auth: { active: false } }, 'stale'), undefined);
     });
-    (0, node_test_1.test)('a missing apikey option drops the credential', () => {
-        (0, node_assert_1.strictEqual)(placed({ auth: auth('Bearer') }, 'stale'), undefined);
+    (0, node_test_1.test)('a missing credential option drops the credential', () => {
+        (0, node_assert_1.strictEqual)(placed({ auth: { prefix: 'Bearer' } }, 'stale'), undefined);
     });
-    // HTTP Basic joins the key with a password, which may be empty (RFC 7617):
-    // Lob documents its key as the user with a blank password. An SDK for an
-    // API that is not HTTP Basic has no such branch, and the first placement
-    // below tells the two apart.
-    (0, node_test_1.test)('HTTP Basic sends the key with a blank password', () => {
-        if (null == CRED || 'headers' !== CRED.where || '' !== CRED.pair)
+    // HTTP Basic joins the user with a password, which may be empty (RFC 7617):
+    // Lob documents its key as the user with a blank password.
+    (0, node_test_1.test)('HTTP Basic sends the user with a blank password', () => {
+        if (!BASIC)
             return;
-        const basic = { prefix: 'Basic', basic: true };
-        const b64 = (s) => Buffer.from(s).toString('base64');
-        if (placed({ apikey: 'K', secret: 'S', auth: basic }) !== 'Basic ' + b64('K:S'))
+        (0, node_assert_1.ok)(null != CRED, 'the probe found no credential this SDK\'s HTTP Basic scheme places');
+        if ('headers' !== CRED.where || '' !== CRED.pair)
             return;
-        (0, node_assert_1.strictEqual)(placed({ apikey: 'K', auth: basic }), 'Basic ' + b64('K:'));
-        (0, node_assert_1.strictEqual)(placed({ apikey: 'K', secret: '', auth: basic }), 'Basic ' + b64('K:'));
-        (0, node_assert_1.strictEqual)(placed({ apikey: '', secret: 'S', auth: basic }, 'stale'), undefined);
+        const basic = { prefix: 'Basic' };
+        (0, node_assert_1.strictEqual)(placed({ ...(0, index_1.credential)('K', 'S'), auth: basic }), 'Basic ' + b64('K:S'));
+        (0, node_assert_1.strictEqual)(placed({ ...(0, index_1.credential)('K'), auth: basic }), 'Basic ' + b64('K:'));
+        (0, node_assert_1.strictEqual)(placed({ ...(0, index_1.credential)('K', ''), auth: basic }), 'Basic ' + b64('K:'));
+        (0, node_assert_1.strictEqual)(placed({ ...(0, index_1.credential)('', 'S'), auth: basic }, 'stale'), undefined);
     });
 });
 (0, node_test_1.describe)('pipeline:prepareQuery', () => {
@@ -450,7 +589,7 @@ const COOKIE_PAIR = /^[^=;]+=K$/;
         const secret = 'PIPELINE-SECRET-a1b2c3d4e5f6';
         const text = 'x'.repeat(150) + secret + 'y'.repeat(100);
         const ctx = base({
-            options: { __derived__: { clean: { active: true, keys: [], values: [], mask: '[redacted]', hint: 0, min: 4 } } },
+            cleancfg: { active: true, keys: [], values: [], mask: '[redacted]', hint: 0, min: 4 },
             spec: { headers: { 'user-agent': 'Probe ' + secret } },
             response: { body: 'body', json: async () => { throw Object.assign(new SyntaxError('bad json'), { text }); } },
             result: { status: 200, headers: { 'content-type': 'text/html' } },

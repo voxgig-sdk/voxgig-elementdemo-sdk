@@ -1,8 +1,10 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.makePoint = makePoint;
+const BinaryUtility_1 = require("./BinaryUtility");
 const ParamUtility_1 = require("./ParamUtility");
-const PrepareMethodUtility_1 = require("./PrepareMethodUtility");
+const OptionUtility_1 = require("./OptionUtility");
+const OpKeyUtility_1 = require("./OpKeyUtility");
 function terminalParam(point) {
     const parts = point.parts;
     const last = 0 < parts.length ? parts[parts.length - 1] : '';
@@ -35,16 +37,68 @@ function unfilled(ctx, point) {
     }
     return missing;
 }
+// Whether the call or its entity holds a select.exist key of a point: one of
+// the point's path parameters wherever param() would find it, any other key
+// in the call's argument or the entity's selector.
+function present(ctx, reqselector, selector, point, key) {
+    if ((point.args?.params || []).some((pd) => key === pd?.name)) {
+        return null != (0, ParamUtility_1.paramValue)(ctx, point, key);
+    }
+    const getprop = ctx.utility.struct.getprop;
+    return undefined !== getprop(reqselector, key) || undefined !== getprop(selector, key);
+}
+// How many of a point's path parameters the call's own argument names, under
+// the parameter's name or the point's alias for it.
+function named(ctx, reqselector, point) {
+    const getprop = ctx.utility.struct.getprop;
+    let count = 0;
+    for (const pd of (point.args?.params || [])) {
+        const name = pd?.name;
+        if ('string' !== typeof name)
+            continue;
+        const akey = getprop(point.alias, name);
+        if (null != getprop(reqselector, name) ||
+            (null != akey && null != getprop(reqselector, akey))) {
+            count++;
+        }
+    }
+    return count;
+}
+// The fields the points' select.exist lists that neither the call nor the
+// entity holds, each named once.
+function absent(ctx, reqselector, selector, points) {
+    const missing = [];
+    for (const cand of points) {
+        for (const key of (cand.select?.exist || [])) {
+            if (!present(ctx, reqselector, selector, cand, key) && !missing.includes(key)) {
+                missing.push(key);
+            }
+        }
+    }
+    return missing;
+}
+// Once the point is known, a body of bytes it answers is refused and the
+// sources its binary fields carry are lifted out of the data.
 function makePoint(ctx) {
+    const point = selectPoint(ctx);
+    if (point instanceof Error) {
+        return point;
+    }
+    return (0, BinaryUtility_1.bytesRefused)(ctx) ?? (0, BinaryUtility_1.liftSources)(ctx) ?? point;
+}
+function selectPoint(ctx) {
     if (ctx.out.point) {
         return ctx.point = ctx.out.point;
     }
     const getprop = ctx.utility.struct.getprop;
     const op = ctx.op;
-    const options = ctx.options;
-    if (!(0, PrepareMethodUtility_1.allowed)(options.allow.op, op.name)) {
+    const allowop = (0, OptionUtility_1.option)(ctx, OptionUtility_1.DERIVED.allowop);
+    if (!(0, OpKeyUtility_1.opKeys)(ctx).some((key) => (0, OptionUtility_1.allows)(allowop, key))) {
+        const action = (0, OpKeyUtility_1.opAction)(ctx);
         return ctx.error('point_op_allow', 'Operation "' + op.name +
-            '" not allowed by SDK option allow.op value: "' + options.allow.op + '"');
+            (null == action ? '' : ':' + action) +
+            '" not allowed by SDK option ' + OptionUtility_1.OPTION['allow.op'].path + ' value: "' +
+            (0, OptionUtility_1.option)(ctx, OptionUtility_1.OPTION['allow.op']) + '"');
     }
     if (0 === op.points.length) {
         return ctx.error('point_no_points', 'Operation "' + op.name + '" has no endpoint definitions.');
@@ -59,17 +113,17 @@ function makePoint(ctx) {
         ctx.point = op.points[0];
     }
     else {
+        // Of the points the call satisfies, the one whose path it names most
+        // closely; the first of equals.
         let point;
-        let matched = false;
+        let best = -1;
         for (let i = 0; i < op.points.length; i++) {
             const cand = op.points[i];
             const select = cand.select;
             let found = true;
             if (selector && select.exist) {
                 for (let j = 0; j < select.exist.length; j++) {
-                    const existkey = select.exist[j];
-                    if (undefined === getprop(reqselector, existkey)
-                        && undefined === getprop(selector, existkey)) {
+                    if (!present(ctx, reqselector, selector, cand, select.exist[j])) {
                         found = false;
                         break;
                     }
@@ -80,15 +134,24 @@ function makePoint(ctx) {
                 found = false;
             }
             if (found) {
-                point = cand;
-                matched = true;
-                break;
+                const score = named(ctx, reqselector, cand);
+                if (best < score) {
+                    point = cand;
+                    best = score;
+                }
             }
         }
+        const matched = -1 < best;
         if (!matched) {
             if (null != reqselector.$action) {
-                return ctx.error('point_action_invalid', 'Operation "' + op.name +
-                    '" action "' + reqselector.$action + '" is not valid.');
+                const acting = op.points.filter((cand) => reqselector.$action === cand.select?.$action);
+                if (0 === acting.length) {
+                    return ctx.error('point_action_invalid', 'Operation "' + op.name +
+                        '" action "' + reqselector.$action + '" is not valid.');
+                }
+                return ctx.error('point_no_match', 'Operation "' + op.name + '" action "' +
+                    reqselector.$action + '" has no endpoint whose required fields are all given (missing: ' +
+                    absent(ctx, reqselector, selector, acting).join(', ') + ').');
             }
             // A call without an action falls back to a point without one, as
             // generation does, and only to a route the call can fill.

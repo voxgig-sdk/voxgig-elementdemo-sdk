@@ -1,3 +1,3 @@
-import { Context } from '../types';
-declare function resultBasic(ctx: Context): import("../Result").Result | undefined;
+import { Context, Result } from '../types';
+declare function resultBasic(ctx: Context): Result | undefined;
 export { resultBasic };

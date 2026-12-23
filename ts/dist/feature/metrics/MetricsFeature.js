@@ -2,6 +2,8 @@
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.MetricsFeature = void 0;
 const BaseFeature_1 = require("../base/BaseFeature");
+const OpKeyUtility_1 = require("../../utility/OpKeyUtility");
+const TransferUtility_1 = require("../../utility/TransferUtility");
 class MetricsFeature extends BaseFeature_1.BaseFeature {
     version = '0.0.1';
     name = 'metrics';
@@ -18,7 +20,7 @@ class MetricsFeature extends BaseFeature_1.BaseFeature {
         if (null == client._metrics) {
             client._metrics = {
                 total: { count: 0, ok: 0, err: 0, totalMs: 0, maxMs: 0 },
-                ops: {},
+                ops: Object.create(null),
             };
         }
     }
@@ -45,13 +47,39 @@ class MetricsFeature extends BaseFeature_1.BaseFeature {
         this._starts.delete(ctx);
         const client = this._client;
         const m = client._metrics;
-        const key = ((ctx.op && ctx.op.entity) || '_') + '.' + ((ctx.op && ctx.op.name) || '_');
+        const key = (0, OpKeyUtility_1.opFileKey)(ctx);
         let op = m.ops[key];
         if (null == op) {
             op = m.ops[key] = { count: 0, ok: 0, err: 0, totalMs: 0, maxMs: 0 };
         }
         this._bump(m.total, ok, dur);
         this._bump(op, ok, dur);
+        // Bytes a file transfer moved, beside the counts; never the bytes.
+        const moved = (0, TransferUtility_1.transferMoved)(ctx);
+        if ('number' === typeof moved?.bytes) {
+            for (const bucket of [m.total, op]) {
+                const way = 'read' === moved.direction ? 'read' : 'written';
+                bucket.bytes = bucket.bytes || { read: 0, written: 0 };
+                bucket.bytes[way] += moved.bytes;
+            }
+        }
+        const sink = this._options.sink;
+        if ('function' === typeof sink) {
+            try {
+                sink(this._counters(ctx, m));
+            }
+            catch (_e) { }
+        }
+    }
+    // An operation name is a name, not a field: each bucket is cleaned on its
+    // own, so a sensitive word in the name cannot mask the counters under it.
+    _counters(ctx, m) {
+        const clean = ctx.utility.clean;
+        const ops = Object.create(null);
+        for (const name of Object.keys(m.ops)) {
+            ops[name] = clean(ctx, m.ops[name]);
+        }
+        return { total: clean(ctx, m.total), ops };
     }
     _bump(bucket, ok, dur) {
         bucket.count++;

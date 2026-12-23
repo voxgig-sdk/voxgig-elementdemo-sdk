@@ -1,8 +1,8 @@
 import { ElementdemoEntityBase } from '../ElementdemoEntityBase';
 import type { ElementdemoSDK } from '../ElementdemoSDK';
 import type { Control } from '../types';
-import type { Element, ElementLoadMatch, ElementListMatch, ElementCreateData, ElementUpdateData, ElementRemoveMatch } from '../ElementdemoTypes';
-declare class ElementEntity extends ElementdemoEntityBase<Element> {
+import type { Element, ElementMatch, ElementLoadMatch, ElementListMatch, ElementCreateData, ElementUpdateData, ElementRemoveMatch } from '../ElementdemoTypes';
+declare class ElementEntity extends ElementdemoEntityBase<Element, ElementMatch> {
     constructor(client: ElementdemoSDK, entopts: any);
     make(this: ElementEntity): ElementEntity;
     load(this: any, reqmatch?: ElementLoadMatch, ctrl?: Control): Promise<ElementEntity>;

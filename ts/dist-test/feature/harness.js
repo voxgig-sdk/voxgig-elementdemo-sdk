@@ -6,6 +6,7 @@ exports.makeClock = makeClock;
 exports.makeResponse = makeResponse;
 exports.defaultServer = defaultServer;
 const __1 = require("../..");
+const index_1 = require("../utility/index");
 const struct = __1.stdutil.struct;
 // True when this SDK was generated with the named feature.
 function hasFeature(name) {
@@ -48,6 +49,10 @@ function defaultServer() {
         return makeResponse(200, { ok: true, method, echo: fetchdef.body });
     };
 }
+// Which request argument an operation reads, as the generated Context decides.
+function opInput(op) {
+    return ('create' === op || 'update' === op || 'patch' === op) ? 'data' : 'match';
+}
 function defaultMethod(op) {
     if ('create' === op)
         return 'POST';
@@ -68,23 +73,6 @@ function makeClient(spec) {
         clean: __1.stdutil.clean,
         cleanAdd: __1.stdutil.cleanAdd,
         fetcher: server,
-        param: (ctx, name) => {
-            const p = (ctx.spec && ctx.spec.params) || {};
-            const q = (ctx.spec && ctx.spec.query) || {};
-            return null != p[name] ? p[name] : q[name];
-        },
-    };
-    // One clean registry per client, as makeOptions gives a real one, so a value
-    // a feature registers with cleanAdd is masked by every clean after it.
-    const derived = __1.stdutil.makeOptions({
-        utility, options: { feature: { test: { active: true } } }, config: {},
-    }).__derived__;
-    const client = {
-        _mode: spec.mode || 'test',
-        _features: [],
-        _options: { base, headers: spec.headers || {}, feature: {}, __derived__: derived },
-        options() { return this._options; },
-        utility() { return utility; },
     };
     function makeErr(code, msg) {
         const e = new Error(msg);
@@ -92,6 +80,24 @@ function makeClient(spec) {
         e.isSdkError = true;
         return e;
     }
+    // One clean registry and option table per client, as makeOptions gives a
+    // real one, so a value a feature registers with cleanAdd is masked by every
+    // clean after it.
+    const regctx = {
+        utility,
+        options: (0, index_1.atPath)({ base, headers: spec.headers || {}, feature: { test: { active: true } },
+            ...(spec.options || {}) }),
+        config: { feature: { test: {} } },
+        error: makeErr,
+    };
+    __1.stdutil.makeOptions(regctx);
+    const client = {
+        _mode: spec.mode || 'test',
+        _features: [],
+        _options: (0, index_1.atPath)({ base, headers: spec.headers || {}, feature: {} }),
+        options() { return this._options; },
+        utility() { return utility; },
+    };
     let idseq = 0;
     const rootShared = new WeakMap();
     function makeCtx(over) {
@@ -101,11 +107,15 @@ function makeClient(spec) {
             client,
             utility,
             options: client._options,
+            optable: regctx.optable,
+            cleancfg: regctx.cleancfg,
             out: {},
             ctrl: over.ctrl || {},
             meta: {},
             op: over.op,
             entity: over.entity,
+            reqdata: over.reqdata || {},
+            reqmatch: over.reqmatch || {},
             spec: undefined,
             response: undefined,
             result: undefined,
@@ -183,9 +193,11 @@ function makeClient(spec) {
         const opname = o.op || 'load';
         const method = o.method || defaultMethod(opname);
         const ctx = makeCtx({
-            op: { name: opname, entity },
+            op: { name: opname, entity, input: opInput(opname) },
             entity: { name: entity },
             ctrl: o.ctrl || {},
+            reqdata: o.reqdata,
+            reqmatch: o.reqmatch,
         });
         await featureHook(ctx, 'PostConstructEntity');
         try {
@@ -208,15 +220,19 @@ function makeClient(spec) {
                 response = ctx.out.request;
             }
             else {
+                const body = ctx.spec.body;
                 const fetchdef = {
                     url: ctx.spec.url,
                     method: ctx.spec.method,
                     headers: ctx.spec.headers,
-                    body: ctx.spec.body,
+                    // Serialised, as makeFetchDef serialises a structured body.
+                    body: null != body && 'object' === typeof body && !ArrayBuffer.isView(body) ?
+                        struct.jsonify(body, { indent: 0 }) : body,
                 };
                 if (null != ctx.ctrl.signal) {
                     fetchdef.signal = ctx.ctrl.signal;
                 }
+                ctx.out.fetchdef = fetchdef;
                 response = await utility.fetcher(ctx, fetchdef.url, fetchdef);
             }
             ctx.response = response;

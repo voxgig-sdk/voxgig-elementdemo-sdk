@@ -57,8 +57,10 @@ function makeUrl(ctx) {
     let qsep = '?';
     for (let [key, val] of items(spec.query)) {
         if (null != val) {
-            url += qsep + escurl(key) + '=' + escurl(val);
-            qsep = '&';
+            for (const pair of queryPairs(ctx, key, val)) {
+                url += qsep + pair;
+                qsep = '&';
+            }
             if (!authquery.includes(key)) {
                 resmatch[key] = val;
             }
@@ -66,5 +68,30 @@ function makeUrl(ctx) {
     }
     result.resmatch = resmatch;
     return url;
+}
+const QUERY_DELIMITER = {
+    spaceDelimited: '%20', pipeDelimited: '%7C', tabDelimited: '%09',
+};
+// A query value as its parameter's style and explode send it, where OpenAPI's
+// default is form and exploded. An empty list or map sends nothing.
+function queryPairs(ctx, key, val) {
+    const struct = ctx.utility.struct;
+    const { escurl, items, islist, ismap } = struct;
+    if (!islist(val) && !ismap(val)) {
+        return [escurl(key) + '=' + escurl(val)];
+    }
+    const args = struct.getpath(ctx.point, 'args.query') || [];
+    const arg = args.find((a) => key === a?.orig) ?? args.find((a) => key === a?.name);
+    const style = 'string' === typeof arg?.style ? arg.style : 'form';
+    const explode = 'boolean' === typeof arg?.explode ? arg.explode : 'form' === style;
+    const entries = items(val);
+    if (ismap(val) && 'deepObject' === style) {
+        return entries.map(([k, v]) => escurl(key + '[' + k + ']') + '=' + escurl(v));
+    }
+    if (explode) {
+        return entries.map(([k, v]) => escurl(islist(val) ? key : k) + '=' + escurl(v));
+    }
+    const parts = entries.flatMap(([k, v]) => islist(val) ? [escurl(v)] : [escurl(k), escurl(v)]);
+    return 0 === parts.length ? [] : [escurl(key) + '=' + parts.join(QUERY_DELIMITER[style] ?? ',')];
 }
 //# sourceMappingURL=MakeUrlUtility.js.map

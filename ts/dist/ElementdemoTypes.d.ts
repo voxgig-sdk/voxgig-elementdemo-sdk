@@ -11,6 +11,19 @@ export interface Element {
     series_id: string;
     symbol: string;
 }
+export interface ElementMatch {
+    block?: string;
+    discovered?: number;
+    group?: number;
+    id?: string;
+    mass?: number;
+    name?: string;
+    number?: number;
+    period?: number;
+    phase?: string;
+    series_id?: string;
+    symbol?: string;
+}
 export interface ElementLoadMatch {
     id: string;
 }
@@ -64,6 +77,12 @@ export interface Group {
     name?: string;
     number: number;
 }
+export interface GroupMatch {
+    cas?: string;
+    id?: string;
+    name?: string;
+    number?: number;
+}
 export interface GroupLoadMatch {
     id: string;
 }
@@ -84,6 +103,18 @@ export interface Isotope {
     name: string;
     product?: string;
     stable: boolean;
+}
+export interface IsotopeMatch {
+    abundance?: number;
+    element_id?: string;
+    halflife?: string;
+    id?: string;
+    mass?: number;
+    mass_number?: number;
+    mode?: string;
+    name?: string;
+    product?: string;
+    stable?: boolean;
 }
 export interface IsotopeLoadMatch {
     element_id: string;
@@ -127,6 +158,12 @@ export interface Series {
     description: string;
     id: string;
     name: string;
+}
+export interface SeriesMatch {
+    color?: string;
+    description?: string;
+    id?: string;
+    name?: string;
 }
 export interface SeriesLoadMatch {
     id: string;

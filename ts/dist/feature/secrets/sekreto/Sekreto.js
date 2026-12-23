@@ -1,6 +1,6 @@
 "use strict";
-// VENDORED: @voxgig/sekreto 0.3.0 (typescript/src/Sekreto.ts)
-// Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261125-1959-0]
+// VENDORED: @voxgig/sekreto 0.4.0 (typescript/src/Sekreto.ts)
+// Source: https://github.com/voxgig/sekreto @ 42ade41e66683dafdc0527339b9e89ae98f60c16  [tag: sdk-20261216-1154-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.Sekreto = exports.SekretoError = void 0;
@@ -164,6 +164,7 @@ class Sekreto {
     catalog;
     entries;
     docache;
+    refuse;
     cache;
     // Every value ever resolved, for redact(). Kept independently of the
     // read cache so that redaction still works when cache is off - otherwise
@@ -173,6 +174,7 @@ class Sekreto {
         const opts = options || {};
         this.catalog = (0, plugin_1.makecatalog)(builtin_1.BUILTINS.concat(opts.plugins || []));
         this.host = (0, plugin_1.makehost)({ catalog: this.catalog });
+        this.refuse = opts.refuse;
         this.entries = (opts.providers || []).map((entry) => {
             if ('function' === typeof entry.lookup) {
                 const provider = entry;
@@ -202,7 +204,9 @@ class Sekreto {
             // from the spec; `activate` takes the instance live. Nothing is
             // contacted by either: a provider opens nothing until its first
             // lookup.
-            this.host.load(ref, { options: spec });
+            this.host.load(ref, {
+                options: null == this.refuse ? spec : { ...spec, refuse: this.refuse },
+            });
             this.host.activate(ref);
         }
         catch (err) {

@@ -2,6 +2,11 @@
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.SecretsFeature = void 0;
 const BaseFeature_1 = require("../base/BaseFeature");
+const FetcherUtility_1 = require("../../utility/FetcherUtility");
+const TransferUtility_1 = require("../../utility/TransferUtility");
+const OptionUtility_1 = require("../../utility/OptionUtility");
+const PrepareHeadersUtility_1 = require("../../utility/PrepareHeadersUtility");
+const StructUtility_1 = require("../../utility/StructUtility");
 const sekreto_1 = require("./sekreto");
 // The plugin DEFINITIONS the model selected for this feature, emitted by
 // Config generically from the catalogue's active `plugin.def` entries.
@@ -10,6 +15,27 @@ const sekreto_1 = require("./sekreto");
 // plugin groups IS the SDK's provider vocabulary.
 const Config_1 = require("../../Config");
 const REDIRECT_MAX = 5;
+const GRANT_CLIENT = 'client_credentials';
+// An env store holds these as CLIENT_ID and CLIENT_SECRET.
+const CLIENT_ID = 'client.id';
+const CLIENT_SECRET = 'client.secret';
+// Renewed a minute early, as sekreto renews its own tokens, and never within
+// a second of the purchase. A response without expires_in sets no expiry.
+function expiry(expires) {
+    const seconds = Number(expires);
+    return 0 < seconds ? Date.now() + Math.max(seconds - 60, 1) * 1000 : undefined;
+}
+// The form codec ships only with a model whose points send a form body, and
+// the grant is chosen at run time, so its serialisation is repeated here.
+function formPart(value) {
+    let out = '';
+    for (const byte of new TextEncoder().encode(value)) {
+        const ch = String.fromCharCode(byte);
+        out += /[A-Za-z0-9*\-._]/.test(ch) ? ch : 0x20 === byte ? '+' :
+            '%' + byte.toString(16).toUpperCase().padStart(2, '0');
+    }
+    return out;
+}
 // The next URL of a redirect that keeps its method, when that URL is on the
 // exchange's own origin. Any other redirect would drop the body or leave it.
 function moved(url, at, res) {
@@ -31,51 +57,84 @@ function moved(url, at, res) {
         return undefined;
     }
 }
+// The URL with the credential's pair in its query, as makeUrl writes one,
+// holding the token in place of the one the API refused.
+function requery(url, name, token) {
+    const key = (0, StructUtility_1.escurl)(name);
+    const at = url.indexOf('?');
+    const pairs = at < 0 ? [] : url.slice(at + 1).split('&');
+    const first = pairs.findIndex((pair) => key === pair.split('=')[0]);
+    const kept = pairs.filter((pair) => key !== pair.split('=')[0]);
+    kept.splice(first < 0 ? kept.length : first, 0, key + '=' + (0, StructUtility_1.escurl)(token));
+    return (at < 0 ? url : url.slice(0, at)) + '?' + kept.join('&');
+}
 class SecretsFeature extends BaseFeature_1.BaseFeature {
     version = '0.1.0';
     name = 'secrets';
     _client;
     _declared = false;
     _basic = false;
+    _where = 'header';
+    _credname = 'Authorization';
     _sekreto;
-    _secretname = 'apikey';
+    _secretname = '';
     _resolving;
     _cache = true;
     _exchange = null;
     _refresh;
+    _clientid;
+    _clientsecret;
     _buying;
+    _cred;
+    _renewat;
     init(ctx, fopts) {
         const client = ctx.client;
-        const options = ctx.options;
         this._client = client;
-        // What PrepareAuth was generated from: the config declares auth only
-        // where it places a credential, and Basic only where it composes one.
-        const declared = ctx.config?.options?.auth;
-        this._declared = null != declared;
-        this._basic = true === declared?.basic;
+        // What PrepareAuth places: the config declares auth only where it places
+        // a credential, and the client's scheme gives its kind and placement.
+        const scheme = (0, OptionUtility_1.authScheme)(ctx);
+        this._declared = null != (0, OptionUtility_1.configOption)(ctx, OptionUtility_1.OPTION.auth);
+        this._basic = 'basic' === scheme?.kind;
+        const where = scheme?.auth?.in;
+        this._where = 'query' === where || 'cookie' === where ? where : 'header';
+        const credname = (0, OptionUtility_1.configOption)(ctx, OptionUtility_1.OPTION['auth.name']);
+        this._credname = 'string' === typeof credname && '' !== credname ? credname : 'Authorization';
+        // The provider chain is asked for the credential by its option's id.
         this._secretname = 'string' === typeof fopts.name &&
-            '' !== fopts.name ? fopts.name : 'apikey';
+            '' !== fopts.name ? fopts.name : (0, OptionUtility_1.slotId)(scheme) ?? '';
         const xopts = fopts.exchange;
         this._exchange = (null != xopts && true === xopts.active) ? {
+            grant: GRANT_CLIENT === xopts.grant ? GRANT_CLIENT : 'refresh_token',
             path: 'string' === typeof xopts.path ? xopts.path : 'auth/token',
+            url: 'string' === typeof xopts.url ? xopts.url : '',
             method: 'string' === typeof xopts.method ? xopts.method : 'POST',
             request: 'string' === typeof xopts.request ? xopts.request : 'refresh_token',
             response: 'string' === typeof xopts.response ? xopts.response : 'access_token',
+            scope: 'string' === typeof xopts.scope ? xopts.scope : '',
             statuses: Array.isArray(xopts.statuses) ? xopts.statuses : [401],
             retries: 'number' === typeof xopts.retries ? xopts.retries : 1,
             redirect: 'same-origin' === xopts.redirect ? 'same-origin' : 'refuse',
         } : null;
         const providers = [];
-        const explicit = null == this._exchange ?
-            options.apikey :
-            (null == xopts ? undefined : xopts.refresh);
-        if ('string' === typeof explicit && '' !== explicit) {
-            this._register(explicit);
-            providers.push({
-                kind: 'memory',
-                name: 'options',
-                values: { [(0, sekreto_1.envkey)(this._secretname)]: explicit },
-            });
+        const given = {};
+        const give = (name, value) => {
+            if ('string' === typeof value && '' !== value) {
+                this._register(value);
+                given[(0, sekreto_1.envkey)(name)] = value;
+            }
+        };
+        if (null == this._exchange) {
+            give(this._secretname, (0, OptionUtility_1.slotOption)(ctx, scheme));
+        }
+        else if (GRANT_CLIENT === this._exchange.grant) {
+            give(CLIENT_ID, xopts.clientid);
+            give(CLIENT_SECRET, xopts.clientsecret);
+        }
+        else {
+            give(this._secretname, xopts.refresh);
+        }
+        if (0 < Object.keys(given).length) {
+            providers.push({ kind: 'memory', name: 'options', values: given });
         }
         for (const p of (fopts.providers || [])) {
             providers.push(p);
@@ -85,6 +144,8 @@ class SecretsFeature extends BaseFeature_1.BaseFeature {
             providers,
             plugins: Config_1.FEATURE_PLUGINS[this.name] || [],
             cache: this._cache,
+            // A vault provider's own requests meet the GET-only guard too.
+            refuse: (method, url) => (0, FetcherUtility_1.getOnlyRefusal)(this._client._rootctx, url, { method }),
         });
         client._secrets = this;
         if (null != this._exchange) {
@@ -99,9 +160,13 @@ class SecretsFeature extends BaseFeature_1.BaseFeature {
     sekreto() {
         return this._sekreto;
     }
-    // PrepareAuth's decision: auth the config declares, not suppressed by `auth: null`.
+    // prepareAuth places this, so the options keep only what the caller set.
+    credential() {
+        return this._cred;
+    }
+    // PrepareAuth's decision: auth the config declares, not switched off by the caller.
     _authon() {
-        return this._declared && null != this._client._options.auth;
+        return this._declared && false !== (0, OptionUtility_1.option)(this._client._rootctx, OptionUtility_1.OPTION['auth.active']);
     }
     _register(value) {
         const ctx = this._client._rootctx;
@@ -125,7 +190,8 @@ class SecretsFeature extends BaseFeature_1.BaseFeature {
             });
             this._resolving = inflight;
         }
-        return this._resolving;
+        const resolving = this._resolving;
+        return this._expired() ? resolving.then(() => this._renew()) : resolving;
     }
     // Resolve once, reporting whether a credential came out of it. That
     // boolean is the whole of what resolve() needs to tell a cacheable HIT
@@ -134,31 +200,54 @@ class SecretsFeature extends BaseFeature_1.BaseFeature {
         if (null == this._sekreto || !this._authon()) {
             return false;
         }
+        if (null != this._exchange && GRANT_CLIENT === this._exchange.grant) {
+            this._clientid = await this._secret(CLIENT_ID);
+            this._clientsecret = await this._secret(CLIENT_SECRET);
+            return this._hold();
+        }
         const found = await this._sekreto.try(this._secretname);
         this._register(found);
         if (null == this._exchange) {
-            if (undefined !== found) {
-                // The same live-mutation seam TestFeature uses for the transport:
-                // prepareAuth reads client.options() (a clone of _options), so the
-                // resolved value lands where the sync auth path already looks.
-                this._client._options.apikey = found;
-            }
+            // A miss after a hit, with caching off, withdraws the credential.
+            this._cred = found;
             return undefined !== found;
         }
         // Exchanging: what the chain resolved is the REFRESH token, kept for
-        // every later purchase. A miss is not fatal here — an explicit
-        // `apikey` may already hold a usable access token, and the API is
+        // every later purchase. A miss is not fatal here — the credential the
+        // caller set may already be a usable access token, and the API is
         // what gets to say whether it does.
         this._refresh = undefined === found ? undefined : String(found);
-        const apikey = this._client._options.apikey;
-        if ('string' === typeof apikey && '' !== apikey) {
-            // A starting access token was supplied. Spend it: if it is stale the
-            // API answers 401 and the transport wrapper buys another, which is
-            // the same path expiry takes anyway.
+        return this._hold();
+    }
+    async _secret(name) {
+        const found = await this._sekreto.try(name);
+        this._register(found);
+        return undefined === found ? undefined : String(found);
+    }
+    async _hold() {
+        if (null != this._cred && '' !== this._cred) {
             return true;
         }
-        this._client._options.apikey = await this._buy();
+        const rootctx = this._client._rootctx;
+        const given = (0, OptionUtility_1.slotOption)(rootctx, (0, OptionUtility_1.authScheme)(rootctx));
+        // A starting access token is spent before one is bought: if it is stale
+        // the API answers 401 and the transport wrapper buys another.
+        this._cred = 'string' === typeof given && '' !== given ? given : await this._buy();
         return true;
+    }
+    _expired() {
+        return null != this._renewat && Date.now() >= this._renewat;
+    }
+    // A failed renewal leaves the token held for the API to judge, as a failed
+    // purchase on a refusal does.
+    async _renew() {
+        if (!this._expired()) {
+            return;
+        }
+        try {
+            this._cred = await this._buy();
+        }
+        catch (_err) { }
     }
     _buy() {
         if ('live' !== this._client._mode) {
@@ -180,25 +269,51 @@ class SecretsFeature extends BaseFeature_1.BaseFeature {
     }
     async _buyonce() {
         const x = this._exchange;
-        if (null == this._refresh || "" === this._refresh) {
-            throw new Error("secrets: no refresh token: the provider chain has no '" +
-                this._secretname + "', and feature.secrets.exchange.refresh is unset");
+        const client = GRANT_CLIENT === x.grant;
+        if (client) {
+            const held = [
+                [this._clientid, CLIENT_ID, 'exchange.clientid'],
+                [this._clientsecret, CLIENT_SECRET, 'exchange.clientsecret'],
+            ];
+            for (const [value, name, key] of held) {
+                if (null == value || '' === value) {
+                    throw new Error("secrets: no client credentials: the provider chain has no '" +
+                        name + "', and " + (0, OptionUtility_1.featurePath)('secrets', key) + " is unset");
+                }
+            }
         }
-        const options = this._client.options();
-        const base = String(options.base || "").replace(/\/+$/, "");
-        const url = base + "/" + String(x.path).replace(/^\/+/, "");
-        const fetch = options.system && options.system.fetch;
+        else if (null == this._refresh || "" === this._refresh) {
+            throw new Error("secrets: no refresh token: the provider chain has no '" +
+                this._secretname + "', and " + (0, OptionUtility_1.featurePath)('secrets', 'exchange.refresh') + " is unset");
+        }
+        const rootctx = this._client._rootctx;
+        const base = String((0, OptionUtility_1.option)(rootctx, OptionUtility_1.OPTION.base) || "").replace(/\/+$/, "");
+        const url = '' !== x.url ? x.url : base + "/" + String(x.path).replace(/^\/+/, "");
+        const fetch = (0, OptionUtility_1.option)(rootctx, OptionUtility_1.OPTION['system.fetch']);
         if ("function" !== typeof fetch) {
             throw new Error("secrets: no fetch implementation for the token exchange");
         }
         const fetchdef = {
             method: x.method,
-            headers: { "content-type": "application/json" },
-            body: JSON.stringify({ [x.request]: this._refresh }),
+            headers: client ? {
+                "content-type": "application/x-www-form-urlencoded",
+                authorization: "Basic " + this._clientpair(),
+            } : { "content-type": "application/json" },
+            body: client ? this._grantbody() : JSON.stringify({ [x.request]: this._refresh }),
             // Never followed by the client: a redirect would carry the refresh token on.
             redirect: 'manual',
+            // Its own bound: the timeout feature's wrapper is above it.
+            signal: AbortSignal.timeout(30000),
         };
-        let res = await fetch(url, fetchdef);
+        // The SDK transport beneath every wrapper; its GET-only refusal fails the op.
+        const send = async (at) => {
+            const sent = await (0, FetcherUtility_1.fetcher)(this._client._rootctx, at, fetchdef);
+            if (sent instanceof Error) {
+                throw sent;
+            }
+            return sent;
+        };
+        let res = await send(url);
         // By option alone, and only while the exchange stays on its own origin.
         let at = url;
         for (let hops = 0; 'same-origin' === x.redirect && hops < REDIRECT_MAX; hops++) {
@@ -207,10 +322,12 @@ class SecretsFeature extends BaseFeature_1.BaseFeature {
                 break;
             }
             at = next;
-            res = await fetch(at, fetchdef);
+            await (0, TransferUtility_1.cancelBody)(res);
+            res = await send(at);
         }
         const status = null == res ? 0 : res.status;
         if (200 > status || 300 <= status) {
+            await (0, TransferUtility_1.cancelBody)(res);
             throw new Error("secrets: token exchange failed: " + status + " from " + url);
         }
         const body = "function" === typeof res.json ? await res.json() : res.body;
@@ -219,7 +336,19 @@ class SecretsFeature extends BaseFeature_1.BaseFeature {
             throw new Error("secrets: token exchange returned no '" + x.response + "' field from " + url);
         }
         this._register(token);
+        this._renewat = expiry(body.expires_in);
         return token;
+    }
+    // RFC 6749 §2.3.1: each half form-encoded before the pair is joined.
+    _clientpair() {
+        const pair = Buffer.from(formPart(this._clientid) + ':' + formPart(this._clientsecret))
+            .toString("base64");
+        this._register(pair);
+        return pair;
+    }
+    _grantbody() {
+        const scope = this._exchange.scope;
+        return 'grant_type=' + GRANT_CLIENT + ('' === scope ? '' : '&scope=' + formPart(scope));
     }
     async _withRefresh(ctx, url, fetchdef, inner) {
         const x = this._exchange;
@@ -229,12 +358,12 @@ class SecretsFeature extends BaseFeature_1.BaseFeature {
         }
         let attempt = 0;
         for (;;) {
-            const used = this._client._options.apikey;
+            const used = this._cred;
             const res = await inner(ctx, url, fetchdef);
             if (attempt >= max || !this._spent(res)) {
                 return res;
             }
-            const current = this._client._options.apikey;
+            const current = this._cred;
             let token;
             if ('string' === typeof current && '' !== current && current !== used) {
                 token = current;
@@ -249,9 +378,10 @@ class SecretsFeature extends BaseFeature_1.BaseFeature {
                     // more useful of the two — the exchange error is a symptom.
                     return res;
                 }
-                this._client._options.apikey = token;
+                this._cred = token;
             }
-            this._reauth(fetchdef, token);
+            await (0, TransferUtility_1.cancelBody)(res);
+            url = this._reauth(url, fetchdef, token);
             attempt++;
         }
     }
@@ -262,26 +392,36 @@ class SecretsFeature extends BaseFeature_1.BaseFeature {
         const statuses = this._exchange.statuses;
         return statuses.indexOf(res.status) >= 0;
     }
-    _reauth(fetchdef, token) {
-        if (null == fetchdef || null == fetchdef.headers) {
-            return;
+    // Where prepareAuth placed the credential the API refused: a header, the
+    // query of the URL sent again, or the cookie.
+    _reauth(url, fetchdef, token) {
+        const rootctx = this._client._rootctx;
+        const given = (0, OptionUtility_1.option)(rootctx, OptionUtility_1.OPTION['auth.name']);
+        const name = "string" === typeof given && "" !== given ? given : this._credname;
+        if ('query' === this._where) {
+            return requery(url, name, token);
         }
-        if (!this._authon()) {
-            delete fetchdef.headers.authorization;
-            return;
+        const headers = null == fetchdef ? undefined : fetchdef.headers;
+        if (null == headers) {
+            return url;
         }
-        const auth = this._client._options.auth;
-        // The header prepareAuth wrote: auth.name, lower-cased.
-        const name = "string" === typeof auth.name && "" !== auth.name ?
-            auth.name.toLowerCase() : "authorization";
-        const value = this._basic && true === auth.basic ? this._pair(token) : token;
-        const prefix = auth.prefix;
-        fetchdef.headers[name] = prefix ? prefix + " " + value : value;
+        if ('cookie' === this._where) {
+            const existing = headers.cookie;
+            const kept = 'string' === typeof existing ? (0, PrepareHeadersUtility_1.cookieKeep)(existing, [name]) : [];
+            kept.push(name + '=' + token);
+            headers.cookie = kept.join('; ');
+            return url;
+        }
+        const value = this._basic ? this._pair(token) : token;
+        const prefix = (0, OptionUtility_1.option)(rootctx, OptionUtility_1.OPTION['auth.prefix']);
+        headers[name.toLowerCase()] = prefix ? prefix + " " + value : value;
+        return url;
     }
-    // Under Basic the token is the key half, as apikey is: prepareAuth's pair.
+    // Under Basic the token is the user half: prepareAuth's pair.
     _pair(token) {
-        const secret = this._client._options.secret;
-        const pair = Buffer.from(token + ":" + (null == secret ? "" : secret)).toString("base64");
+        const rootctx = this._client._rootctx;
+        const pass = (0, OptionUtility_1.slotOption)(rootctx, (0, OptionUtility_1.authScheme)(rootctx), 'pass');
+        const pair = Buffer.from(token + ":" + (null == pass ? "" : pass)).toString("base64");
         this._register(pair);
         return pair;
     }

@@ -38,10 +38,18 @@ function prepareQuery(ctx) {
             out[wire[key] ?? key] = val;
         }
     }
-    // A create or update passes its query arguments in its data.
+    // A create or update passes its query arguments in its data, and the
+    // client's params option gives one the call does not.
     for (const arg of (0, ParamUtility_1.callArgs)(ctx, 'query')) {
-        if (null != arg.val && !inpath.includes(arg.name)) {
-            out[arg.wire] = arg.val;
+        if (inpath.includes(arg.name)) {
+            continue;
+        }
+        let val = arg.val;
+        if (null == val && null == struct.getprop(out, arg.wire)) {
+            val = (0, ParamUtility_1.paramDefault)(ctx, arg.name, arg.wire);
+        }
+        if (null != val) {
+            out[arg.wire] = val;
         }
     }
     return out;

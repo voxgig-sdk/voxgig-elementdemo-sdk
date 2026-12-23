@@ -520,10 +520,24 @@ const { equal, deepEqual } = node_assert_1.default;
         ['range', false],
         ['rest', false],
         ['like', false],
+        ['keys', false],
+        ['match', false],
+        ['contains', false],
+        ['unique', false],
+        ['if', false],
+        ['defs', false],
         ['unknown', false],
     ];
+    // A project corpus older than these groups lacks them, so each is skipped
+    // by name there rather than failed.
+    const NEWER_GROUPS = ['keys', 'match', 'contains', 'unique', 'if', 'defs'];
     for (const [name, nullflag] of VALIDATE_GROUPS) {
-        (0, node_test_1.test)('validate-' + name, async () => {
+        (0, node_test_1.test)('validate-' + name, async (t) => {
+            if (null == spec.validate[name] && NEWER_GROUPS.includes(name)) {
+                t.skip('corpus predates struct.validate.' + name +
+                    ' - refresh .sdk/test/struct from create-sdkgen');
+                return;
+            }
             await runsetflags(spec.validate[name], { null: nullflag }, (vin) => struct.validate(vin.data, vin.spec, vin.inj));
         });
     }

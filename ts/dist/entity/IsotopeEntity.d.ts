@@ -1,8 +1,8 @@
 import { ElementdemoEntityBase } from '../ElementdemoEntityBase';
 import type { ElementdemoSDK } from '../ElementdemoSDK';
 import type { Control } from '../types';
-import type { Isotope, IsotopeLoadMatch, IsotopeListMatch, IsotopeCreateData, IsotopeUpdateData, IsotopeRemoveMatch } from '../ElementdemoTypes';
-declare class IsotopeEntity extends ElementdemoEntityBase<Isotope> {
+import type { Isotope, IsotopeMatch, IsotopeLoadMatch, IsotopeListMatch, IsotopeCreateData, IsotopeUpdateData, IsotopeRemoveMatch } from '../ElementdemoTypes';
+declare class IsotopeEntity extends ElementdemoEntityBase<Isotope, IsotopeMatch> {
     constructor(client: ElementdemoSDK, entopts: any);
     make(this: IsotopeEntity): IsotopeEntity;
     load(this: any, reqmatch?: IsotopeLoadMatch, ctrl?: Control): Promise<IsotopeEntity>;

@@ -5,6 +5,9 @@ exports.ownIdField = ownIdField;
 exports.ownIdFields = ownIdFields;
 exports.mintId = mintId;
 const BaseFeature_1 = require("../base/BaseFeature");
+const MediaUtility_1 = require("../../utility/MediaUtility");
+const TransferUtility_1 = require("../../utility/TransferUtility");
+const ParamUtility_1 = require("../../utility/ParamUtility");
 const S_NOT_FOUND = 'Not found';
 // The `%04x%04x%04x%04x` every other target mints, so the id's shape does not
 // depend on which language answered.
@@ -91,20 +94,215 @@ function itemEnvelopeKey(restf) {
     const m = 'string' === typeof merge ? merge.match(/^`\.([^.`$]+)`$/) : null;
     return null == m ? null : m[1];
 }
+const SLOT_CHUNK = 65536;
+// What a point moves: bytes out of a slot, bytes into one, or a multipart
+// body whose binary fields each fill a slot. A raw binary write is a slot's
+// when named by its action, or unnamed beside the entity's unnamed read;
+// any other is the operation's own body, and a record call like any other.
+function slotKind(point, opname, loads) {
+    const writes = 'create' === opname || 'update' === opname || 'patch' === opname;
+    const rawBinary = (side) => 'raw' === side?.kind && true === side.binary;
+    if ('load' === opname && rawBinary(point?.response)) {
+        return 'read';
+    }
+    if (writes && rawBinary(point?.body) && (null != point?.select?.$action ||
+        loads.some((load) => null == load?.select?.$action && rawBinary(load?.response)))) {
+        return 'write';
+    }
+    if (writes && 'multipart' === point?.body?.kind &&
+        (point.body.fields || []).some((field) => true === field?.binary)) {
+        return 'parts';
+    }
+    return undefined;
+}
+function pathParams(point) {
+    return (point?.parts || [])
+        .map((part) => /^\{([^{}\/]+)\}$/.exec(String(part))?.[1])
+        .filter((name) => null != name);
+}
+function seedBytes(value) {
+    if ('string' === typeof value) {
+        return new TextEncoder().encode(value);
+    }
+    if (Array.isArray(value)) {
+        return Uint8Array.from(value);
+    }
+    if (value instanceof ArrayBuffer) {
+        return new Uint8Array(value.slice(0));
+    }
+    if (ArrayBuffer.isView(value)) {
+        return new Uint8Array(value.buffer.slice(value.byteOffset, value.byteOffset + value.byteLength));
+    }
+    return new Uint8Array(0);
+}
+// The whole request body as bytes, copied: the caller keeps its own buffer.
+async function bodyBytes(body) {
+    if (null == body) {
+        return new Uint8Array(0);
+    }
+    if ('undefined' !== typeof Blob && body instanceof Blob) {
+        return new Uint8Array(await body.arrayBuffer());
+    }
+    if ((0, MediaUtility_1.isStream)(body)) {
+        return (0, MediaUtility_1.readStream)(body);
+    }
+    return seedBytes('string' === typeof body || body instanceof ArrayBuffer ||
+        ArrayBuffer.isView(body) ? body : String(body));
+}
+function latin1(bytes) {
+    let out = '';
+    for (let i = 0; i < bytes.length; i += 8192) {
+        out += String.fromCharCode(...bytes.subarray(i, i + 8192));
+    }
+    return out;
+}
+function base64(bytes) {
+    return btoa(latin1(bytes));
+}
+// The parts of a multipart body: name, the declared content type, the bytes.
+function multipartParts(bytes, type) {
+    const boundary = /boundary=(?:"([^"]+)"|([^;\s]+))/i.exec(type);
+    if (null == boundary) {
+        return undefined;
+    }
+    const delim = '--' + (boundary[1] ?? boundary[2]);
+    const text = latin1(bytes);
+    const parts = [];
+    let at = text.indexOf(delim);
+    while (0 <= at) {
+        const start = at + delim.length;
+        if ('--' === text.slice(start, start + 2)) {
+            return parts;
+        }
+        const next = text.indexOf('\r\n' + delim, start);
+        if (next < 0) {
+            return undefined;
+        }
+        const part = text.slice(start + 2, next);
+        const split = part.indexOf('\r\n\r\n');
+        if (split < 0) {
+            return undefined;
+        }
+        const head = part.slice(0, split);
+        const name = /^content-disposition:[^\r\n]*;\s*name="([^"]*)"/im.exec(head)?.[1];
+        if (null != name) {
+            const ctype = /^content-type:\s*([^\r\n]*)$/im.exec(head)?.[1];
+            const from = start + 2 + split + 4;
+            parts.push({ name, type: ctype, data: bytes.slice(from, next) });
+        }
+        at = next + 2;
+    }
+    return undefined;
+}
+function etagList(header) {
+    return header.split(',').map((tag) => tag.trim()).filter((tag) => '' !== tag);
+}
+function weakEq(a, b) {
+    return a.replace(/^W\//, '') === b.replace(/^W\//, '');
+}
+// The 412 or 304 a request's conditions call for (RFC 9110 13.2.2), if any.
+function precondition(stored, headers, read) {
+    const ifMatch = (0, MediaUtility_1.headerValue)(headers, 'if-match').trim();
+    if ('' !== ifMatch) {
+        if (null == stored ||
+            ('*' !== ifMatch && !etagList(ifMatch).some((tag) => tag === stored.etag))) {
+            return 412;
+        }
+    }
+    const ifNone = (0, MediaUtility_1.headerValue)(headers, 'if-none-match').trim();
+    if ('' !== ifNone && null != stored &&
+        ('*' === ifNone || etagList(ifNone).some((tag) => weakEq(tag, stored.etag)))) {
+        return read ? 304 : 412;
+    }
+    return undefined;
+}
+// One range of `bytes=a-b`, `bytes=a-` or `bytes=-n`. Anything else is
+// ignored, as a server may: the whole answers.
+function rangeOf(header, size) {
+    const m = /^\s*bytes\s*=\s*(\d*)\s*-\s*(\d*)\s*$/i.exec(header);
+    if (null == m || ('' === m[1] && '' === m[2])) {
+        return undefined;
+    }
+    if ('' === m[1]) {
+        const last = Number(m[2]);
+        return 0 === last || 0 === size ? 'none' : { start: Math.max(0, size - last), end: size - 1 };
+    }
+    const start = Number(m[1]);
+    const end = '' === m[2] ? size - 1 : Number(m[2]);
+    if (size <= start) {
+        return 'none';
+    }
+    return end < start ? undefined : { start, end: Math.min(end, size - 1) };
+}
+function chunked(data) {
+    let at = 0;
+    return new ReadableStream({
+        pull(controller) {
+            if (data.length <= at) {
+                controller.close();
+                return;
+            }
+            controller.enqueue(data.slice(at, at + SLOT_CHUNK));
+            at += SLOT_CHUNK;
+        },
+    });
+}
+function answerHeaders(headers) {
+    return {
+        get(name) {
+            return headers[String(name).toLowerCase()] ?? null;
+        },
+        forEach(callback) {
+            Object.keys(headers).forEach((key) => callback(headers[key], key, this));
+        },
+    };
+}
+// An answer of bytes: a stream, as a transport that streams gives one.
+function bytesAnswer(status, statusText, headers, data) {
+    const stream = null == data ? undefined : chunked(data);
+    return {
+        status,
+        statusText,
+        headers: answerHeaders(headers),
+        body: stream,
+        stream,
+        json: async () => undefined,
+    };
+}
+function describeSlot(stored) {
+    return { size: stored.data.length, type: stored.type, etag: stored.etag };
+}
+async function digestOf(algo, data) {
+    return new Uint8Array(await crypto.subtle.digest(algo, data));
+}
+// An upload's `Repr-Digest` in SHA-256 or SHA-512, where it sends one, must
+// match what arrived.
+async function digestHolds(header, data) {
+    for (const [label, algo] of [['sha-256', 'SHA-256'], ['sha-512', 'SHA-512']]) {
+        const m = new RegExp('(?:^|,)\\s*' + label + '\\s*=\\s*:([^:]*):', 'i').exec(header);
+        if (null != m) {
+            return m[1] === base64(await digestOf(algo, data));
+        }
+    }
+    return true;
+}
 class TestFeature extends BaseFeature_1.BaseFeature {
     version = '0.0.1';
     name = 'test';
     active = true;
     _client;
     _options;
+    _bytes = new Map();
     init(ctx, options) {
         this._client = ctx.client;
         this._options = options;
+        this._bytes = new Map();
+        this._seedSlots(this._options.binary);
         const struct = ctx.utility.struct;
         const walk = struct.walk;
         const size = struct.size;
         const setprop = struct.setprop;
-        const entity = this._options.entity;
+        const entity = this._options.entity = this._options.entity ?? {};
         this._client._mode = 'test';
         const getpath = struct.getpath;
         // Ensure entity ids are correct.
@@ -120,7 +318,6 @@ class TestFeature extends BaseFeature_1.BaseFeature {
         const self = this;
         function testFetcher(ctx, _fullurl, _fetchdef) {
             const struct = ctx.utility.struct;
-            const param = ctx.utility.param;
             const getprop = struct.getprop;
             const clone = struct.clone;
             const merge = struct.merge;
@@ -171,7 +368,13 @@ class TestFeature extends BaseFeature_1.BaseFeature {
                 return out;
             }
             const op = ctx.op;
-            const entmap = getprop(entity, op.entity, {});
+            // A record created for an entity nothing seeded is kept for the next call.
+            const entmap = getprop(entity, op.entity) ??
+                getprop(setprop(entity, op.entity, {}), op.entity);
+            const slotkind = slotKind(ctx.point, op.name, struct.getpath(ctx.config, ['entity', op.entity, 'op', 'load', 'points']) || []);
+            if ('read' === slotkind || 'write' === slotkind) {
+                return self._slotAnswer(ctx, op, entmap, _fetchdef, slotkind, respond);
+            }
             if ('load' === op.name) {
                 const args = self.buildArgs(ctx, op, ctx.reqmatch);
                 const found = select(entmap, args);
@@ -209,7 +412,9 @@ class TestFeature extends BaseFeature_1.BaseFeature {
                     merge([ent, recordOf(ctx.reqdata)]);
                     delprop(ent, '$KEY');
                     const out = clone(ent);
-                    return respond(200, out);
+                    return 'parts' === slotkind ?
+                        self._partsAnswer(ctx, op.entity, getprop(ent, 'id'), _fetchdef, () => respond(200, out)) :
+                        respond(200, out);
                 }
             }
             else if ('remove' === op.name) {
@@ -225,7 +430,7 @@ class TestFeature extends BaseFeature_1.BaseFeature {
             }
             else if ('create' === op.name) {
                 const args = self.buildArgs(ctx, op, recordOf(ctx.reqdata));
-                let id = param(ctx, 'id');
+                let id = (0, ParamUtility_1.paramValue)(ctx, ctx.point, 'id');
                 if (null == id) {
                     id = mintId();
                 }
@@ -243,14 +448,13 @@ class TestFeature extends BaseFeature_1.BaseFeature {
                 setprop(entmap, id, ent);
                 delprop(ent, '$KEY');
                 const out = clone(ent);
-                return respond(200, out);
+                return 'parts' === slotkind ?
+                    self._partsAnswer(ctx, op.entity, id, _fetchdef, () => respond(200, out)) :
+                    respond(200, out);
             }
             return respond(404, undefined, { statusText: 'Unknown operation' });
         }
-        // Optional network behaviour simulation over the mock transport. Enable
-        // per test via `SDK.test({ net: { latency, failTimes, ... } })`. When
-        // `net` is absent the mock behaves exactly as before (no wrapping), so
-        // existing generated tests are unaffected.
+        // Network simulation over the mock, when `SDK.test({ net })` asks for it.
         const net = this._options.net;
         ctx.utility.fetcher = (null == net) ? testFetcher : this.makeNetsim(net, testFetcher);
     }
@@ -283,6 +487,7 @@ class TestFeature extends BaseFeature_1.BaseFeature {
             let timer;
             return self._untilAbort(new Promise((r) => { timer = setTimeout(r, ms); }), signal, () => clearTimeout(timer));
         }
+        const faults = (0, TransferUtility_1.bodyFaults)(net.body, (ms) => sleep(ms));
         return async function netsimFetcher(ctx, url, fetchdef) {
             self._netcalls++;
             const call = self._netcalls;
@@ -306,12 +511,175 @@ class TestFeature extends BaseFeature_1.BaseFeature {
                 };
             }
             await sleep(pickLatency(), fetchdef?.signal);
-            return inner(ctx, url, fetchdef);
+            return faults(ctx, await inner(ctx, url, fetchdef), fetchdef);
         };
+    }
+    // Slots described, never their bytes: `{ entity: { id: { slot: { size, type, etag } } } }`.
+    slots() {
+        const out = {};
+        for (const [key, stored] of this._bytes) {
+            const [entity, id, slot] = JSON.parse(key);
+            out[entity] = out[entity] || {};
+            out[entity][id] = out[entity][id] || {};
+            out[entity][id][slot] = describeSlot(stored);
+        }
+        return out;
+    }
+    _slotKey(entity, id, slot) {
+        return JSON.stringify([String(entity), String(id), String(slot)]);
+    }
+    // `binary: { <entity>: { <id>: { <slot>: content | { data, type, digest } } } }`, where
+    // content is a string (its UTF-8), bytes, or a list of byte values. The
+    // entity's unnamed slot is seeded as `$body`. A seed with no type is answered
+    // as the type its operation declares. A seeded digest is answered as given,
+    // so a test can serve one that does not match.
+    _seedSlots(seeds) {
+        if (null == seeds || 'object' !== typeof seeds) {
+            return;
+        }
+        for (const entity of Object.keys(seeds)) {
+            for (const id of Object.keys(seeds[entity] || {})) {
+                for (const slot of Object.keys(seeds[entity][id] || {})) {
+                    const seed = seeds[entity][id][slot];
+                    const plain = null != seed && 'object' === typeof seed && !Array.isArray(seed) &&
+                        !ArrayBuffer.isView(seed) && !(seed instanceof ArrayBuffer);
+                    this._bytes.set(this._slotKey(entity, id, MediaUtility_1.RAW_BODY === slot ? '' : slot), {
+                        data: seedBytes(plain ? seed.data : seed),
+                        type: plain && 'string' === typeof seed.type ? seed.type : 'application/octet-stream',
+                        ...(plain && 'string' === typeof seed.type ? {} : { untyped: true }),
+                        ...(plain && 'string' === typeof seed.digest ? { digest: seed.digest } : {}),
+                    });
+                }
+            }
+        }
+    }
+    async _tagged(stored) {
+        if (null == stored.etag) {
+            const sum = await digestOf('SHA-256', stored.data);
+            stored.digest = stored.digest ?? 'sha-256=:' + base64(sum) + ':';
+            stored.etag = '"' + Array.from(sum.subarray(0, 16))
+                .map((b) => b.toString(16).padStart(2, '0')).join('') + '"';
+        }
+        return stored;
+    }
+    // The record a slot point names by its path parameters. A point with none
+    // names the entity's one record: the first by key, where more are held.
+    _slotRecord(ctx, op, entmap) {
+        const struct = ctx.utility.struct;
+        const names = pathParams(ctx.point);
+        let ent;
+        if (0 === names.length) {
+            const first = struct.keysof(entmap)[0];
+            ent = null == first ? undefined : struct.getprop(entmap, first);
+        }
+        else {
+            const args = {};
+            for (const name of names) {
+                args[name] = (0, ParamUtility_1.paramValue)(ctx, ctx.point, name);
+            }
+            ent = struct.getelem(struct.select(entmap, this.buildArgs(ctx, op, args)), 0);
+        }
+        if (null != ent) {
+            struct.delprop(ent, '$KEY');
+        }
+        return ent;
+    }
+    async _slotAnswer(ctx, op, entmap, fetchdef, way, respond) {
+        const struct = ctx.utility.struct;
+        const ent = this._slotRecord(ctx, op, entmap);
+        if (null == ent) {
+            return respond(404, undefined, { statusText: S_NOT_FOUND });
+        }
+        const slot = String(struct.getpath(ctx.point, ['select', '$action']) ?? '');
+        const key = this._slotKey(op.entity, struct.getprop(ent, 'id'), slot);
+        const headers = fetchdef?.headers || {};
+        let stored = this._bytes.get(key);
+        if (null != stored) {
+            await this._tagged(stored);
+        }
+        if ('write' === way) {
+            const data = await bodyBytes(fetchdef?.body);
+            if (null != precondition(stored, headers, false)) {
+                return respond(412, undefined, { statusText: 'Precondition Failed' });
+            }
+            if (!(await digestHolds((0, MediaUtility_1.headerValue)(headers, 'repr-digest'), data))) {
+                return respond(400, undefined, { statusText: 'Digest Mismatch' });
+            }
+            stored = await this._tagged({
+                data,
+                type: (0, MediaUtility_1.headerValue)(headers, 'content-type').trim() || 'application/octet-stream',
+            });
+            this._bytes.set(key, stored);
+            this._explainSlot(ctx, stored);
+            return respond(200, struct.clone(ent), { headers: { etag: stored.etag } });
+        }
+        if (null == stored) {
+            return respond(404, undefined, { statusText: S_NOT_FOUND });
+        }
+        this._explainSlot(ctx, stored);
+        const size = stored.data.length;
+        const type = true === stored.untyped && 'string' === typeof ctx.point?.response?.media ?
+            ctx.point.response.media : stored.type;
+        const tags = {
+            etag: stored.etag,
+            'accept-ranges': 'bytes',
+            'repr-digest': stored.digest,
+        };
+        const failed = precondition(stored, headers, true);
+        if (412 === failed) {
+            return bytesAnswer(412, 'Precondition Failed', {});
+        }
+        if (304 === failed) {
+            return bytesAnswer(304, 'Not Modified', { etag: tags.etag });
+        }
+        const ifRange = (0, MediaUtility_1.headerValue)(headers, 'if-range').trim();
+        const range = '' === ifRange || ifRange === stored.etag ?
+            rangeOf((0, MediaUtility_1.headerValue)(headers, 'range'), size) : undefined;
+        if ('none' === range) {
+            return bytesAnswer(416, 'Range Not Satisfiable', { 'content-range': 'bytes */' + size });
+        }
+        if (null != range) {
+            return bytesAnswer(206, 'Partial Content', {
+                ...tags,
+                'content-type': type,
+                'content-length': String(range.end - range.start + 1),
+                'content-range': 'bytes ' + range.start + '-' + range.end + '/' + size,
+            }, stored.data.slice(range.start, range.end + 1));
+        }
+        return bytesAnswer(200, 'OK', {
+            ...tags,
+            'content-type': type,
+            'content-length': String(size),
+        }, stored.data);
+    }
+    // A multipart write fills a slot per binary field, named for the field.
+    async _partsAnswer(ctx, entity, id, fetchdef, answer) {
+        const binary = (ctx.point?.body?.fields || [])
+            .filter((field) => true === field?.binary).map((field) => field.name);
+        const parts = multipartParts(await bodyBytes(fetchdef?.body), (0, MediaUtility_1.headerValue)(fetchdef?.headers, 'content-type'));
+        if (null == parts) {
+            return {
+                status: 400, statusText: 'Bad Request', body: 'not-used', json: async () => undefined,
+                headers: answerHeaders({}),
+            };
+        }
+        for (const part of parts) {
+            if (binary.includes(part.name)) {
+                this._bytes.set(this._slotKey(entity, id, part.name), await this._tagged({
+                    data: part.data,
+                    type: part.type || 'application/octet-stream',
+                }));
+            }
+        }
+        return answer();
+    }
+    _explainSlot(ctx, stored) {
+        if (ctx.ctrl?.explain) {
+            ctx.ctrl.explain.test = { ...(ctx.ctrl.explain.test || {}), slot: describeSlot(stored) };
+        }
     }
     buildArgs(ctx, op, args) {
         const struct = ctx.utility.struct;
-        const param = ctx.utility.param;
         const getprop = struct.getprop;
         const keysof = struct.keysof;
         const getpath = struct.getpath;
@@ -319,6 +687,7 @@ class TestFeature extends BaseFeature_1.BaseFeature {
         const select = struct.select;
         const transform = struct.transform;
         const isempty = struct.isempty;
+        const clone = struct.clone;
         const opname = getprop(op, 'name');
         const points = getpath(ctx.config, [
             'entity', getprop(ctx.entity, 'name'), 'op', opname, 'points'
@@ -343,8 +712,9 @@ class TestFeature extends BaseFeature_1.BaseFeature {
         }
         // Path AND query: a path-only read misses a query-addressed record
         // (e.g. GET /result?trace_id=), which has no path param at all.
-        const reqdParams = transform(select(getpath(point, ['args', 'params']), { reqd: true }), ['`$EACH`', '', '`$KEY.name`']);
-        const reqdQuery = transform(select(getpath(point, ['args', 'query']), { reqd: true }), ['`$EACH`', '', '`$KEY.name`']);
+        // select marks each child it reads, and the point is the shared config's.
+        const reqdParams = transform(select(clone(getpath(point, ['args', 'params'])), { reqd: true }), ['`$EACH`', '', '`$KEY.name`']);
+        const reqdQuery = transform(select(clone(getpath(point, ['args', 'query'])), { reqd: true }), ['`$EACH`', '', '`$KEY.name`']);
         const reqd = [...(reqdParams || []), ...(reqdQuery || [])];
         const qand = [];
         const q = { '`$AND`': qand };
@@ -360,20 +730,23 @@ class TestFeature extends BaseFeature_1.BaseFeature {
             return out;
         };
         const match = ctx.match || {};
+        const data = ctx.data || {};
         const names = [...keysof(args)];
+        // With no id in the call, the entity's held id (or composite parts) stands in.
         if (null == getprop(args, 'id')) {
-            for (const part of (getpath(ctx.config, [
-                'entity', getprop(ctx.entity, 'name'), 'id', 'parts'
-            ]) || [])) {
+            const parts = getpath(ctx.config, ['entity', getprop(ctx.entity, 'name'), 'id', 'parts']) ||
+                ('list' === opname ? [] : ['id']);
+            for (const part of parts) {
                 const pname = String(part);
-                if (!names.includes(pname) && null != getprop(match, pname)) {
+                if (!names.includes(pname) &&
+                    (null != getprop(match, pname) || null != getprop(data, pname))) {
                     names.push(pname);
                 }
             }
         }
         for (let k of names) {
             if ('id' === k || !isempty(select(reqd, k))) {
-                const v = param(ctx, k);
+                const v = (0, ParamUtility_1.paramValue)(ctx, ctx.point, k);
                 const ka = getprop(op.alias, k);
                 let qor = [{ [k]: v }];
                 if (null != ka) {

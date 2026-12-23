@@ -6,6 +6,35 @@ import { Operation } from './Operation';
 import { Response } from './Response';
 import { Result } from './Result';
 import { Spec } from './Spec';
+interface ParamDef {
+    name: string;
+    orig: string;
+    type: string;
+    kind: string;
+    reqd: boolean;
+    example?: unknown;
+}
+interface OptionEntry {
+    slot: number;
+    path: string;
+    home?: string;
+    was: string[];
+    active: boolean;
+    required: boolean;
+    secret: boolean;
+    retired?: string;
+    unused?: string;
+    earlier?: OptionEarlier;
+    default?: any;
+    feature?: string;
+    key?: string;
+}
+interface OptionEarlier {
+    at: string;
+    from: string;
+    code: string;
+    text: string;
+}
 type FeatureOptions = Record<string, any> | {
     active: boolean;
 };
@@ -29,4 +58,4 @@ interface Feature {
     SetMatch: (ctx: Context) => void | Promise<any>;
 }
 export { Point, Context, Control, Operation, Response, Result, Spec, ElementdemoEntityBase, };
-export type { Feature, FeatureOptions, };
+export type { Feature, FeatureOptions, OptionEntry, OptionEarlier, ParamDef, };

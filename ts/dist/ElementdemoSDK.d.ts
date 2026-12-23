@@ -8,6 +8,8 @@ import type { Context, Feature } from './types';
 import { config } from './Config';
 import { ElementdemoEntityBase } from './ElementdemoEntityBase';
 import { Utility } from './utility/Utility';
+import { BinarySource, binary } from './utility/BinaryUtility';
+import type { BinarySources } from './utility/BinaryUtility';
 import { BaseFeature } from './feature/base/BaseFeature';
 import * as sekreto from './feature/secrets/sekreto';
 declare const stdutil: Utility;
@@ -17,11 +19,13 @@ type DirectResult = {
     status?: undefined;
     headers?: undefined;
     data?: undefined;
+    text?: undefined;
 } | {
     ok: boolean;
     status: number;
     headers: any;
     data: any;
+    text?: string;
     err?: any;
 };
 declare class ElementdemoSDK {
@@ -31,6 +35,7 @@ declare class ElementdemoSDK {
     _features: Feature[];
     _rootctx: Context;
     _secrets?: any;
+    binary: BinarySources;
     constructor(options?: any);
     options(): any;
     utility(): any;
@@ -52,5 +57,5 @@ declare class ElementdemoSDK {
     [inspect.custom](): string;
 }
 declare const SDK: typeof ElementdemoSDK;
-export { stdutil, config, sekreto, BaseFeature, ElementdemoEntityBase, ElementdemoSDK, SDK, };
+export { stdutil, config, sekreto, BaseFeature, BinarySource, ElementdemoEntityBase, ElementdemoSDK, binary, SDK, };
 export type { DirectResult };

@@ -7,7 +7,7 @@ function prepareParams(ctx) {
     const point = ctx.point;
     let params = point.args.params;
     params = params || [];
-    let out = {};
+    const out = {};
     for (let pd of params) {
         let val = findparam(ctx, pd);
         if (null != val) {

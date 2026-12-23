@@ -2,7 +2,7 @@ import { inspect } from 'node:util';
 import { ElementdemoSDK } from './ElementdemoSDK';
 import { Utility } from './utility/Utility';
 import type { Context } from './types';
-declare class ElementdemoEntityBase<D = any> {
+declare class ElementdemoEntityBase<D = any, M = Partial<D>> {
     name: string;
     name_: string;
     Name: string;
@@ -10,18 +10,20 @@ declare class ElementdemoEntityBase<D = any> {
     _utility: Utility;
     _entopts: any;
     _data: Partial<D>;
-    _match: Partial<D>;
+    _match: M;
     _entctx: Context;
     _deleted: boolean;
-    constructor(client: ElementdemoSDK, entopts: any);
+    constructor(client: ElementdemoSDK, entarg: any);
     markDeleted(this: any): void;
     deleted(this: any): boolean;
     entopts(): any;
     client(): ElementdemoSDK;
     data(this: any, data?: Partial<D>): D;
-    match(this: any, match?: Partial<D>): Partial<D>;
+    _absorb(this: any, data?: Partial<D>): void;
+    match(this: any, match?: M): M;
     stream(this: any, action: string, args?: any, callopts?: any): AsyncGenerator<any>;
     _streamSteps(this: any, ctx: Context): Promise<Error | undefined>;
+    _lateDone(this: any, ctx: Context): Promise<void>;
     toJSON(): any;
     toString(): string;
     [inspect.custom](): string;

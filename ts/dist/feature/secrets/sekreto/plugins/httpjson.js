@@ -1,6 +1,6 @@
 "use strict";
-// VENDORED: @voxgig/sekreto 0.3.0 (typescript/plugins/httpjson.ts)
-// Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261125-1959-0]
+// VENDORED: @voxgig/sekreto 0.4.0 (typescript/plugins/httpjson.ts)
+// Source: https://github.com/voxgig/sekreto @ 42ade41e66683dafdc0527339b9e89ae98f60c16  [tag: sdk-20261216-1154-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 /* Copyright (c) 2025 Voxgig Ltd, MIT License */
 Object.defineProperty(exports, "__esModule", { value: true });
@@ -8,7 +8,13 @@ exports.fetchjson = fetchjson;
 const support_1 = require("../provider/support");
 const HTTP_TIMEOUT_MS = 10000;
 const HTTP_MAXBODY = 8 * 1024 * 1024;
-async function fetchjson(method, url, headers, body) {
+async function fetchjson(method, url, headers, body, refuse) {
+    // Outside the try below: a refusal is the caller's error, never a
+    // "cannot reach".
+    const refused = null == refuse ? undefined : refuse(method, url);
+    if (null != refused) {
+        throw refused;
+    }
     let res;
     try {
         res = await fetch(url, {

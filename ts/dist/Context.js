@@ -7,10 +7,14 @@ const StructUtility_1 = require("./utility/StructUtility");
 const Operation_1 = require("./Operation");
 class Context {
     id = 'C' + ('' + Math.random()).substring(2, 10);
-    // Store the output of each operation step.
-    out = {};
-    // Store for the current operation.
-    current = new WeakMap();
+    // An operation's maps, each made when first read: an entity's context,
+    // made for every listed record, reads none of them.
+    #out;
+    #data;
+    #reqdata;
+    #match;
+    #reqmatch;
+    #current;
     // Set by makeError as it fires PreUnexpected, which fires once per operation.
     unexpectedFired = false;
     ctrl = {};
@@ -22,15 +26,19 @@ class Context {
     config;
     entopts;
     options;
+    // The option table make-options builds; read it through utility/OptionUtility.
+    optable;
+    // The clean registry, which holds every registered credential in plain form.
+    cleancfg;
     opmap;
     response;
     result;
     spec;
-    data;
-    reqdata;
-    match;
-    reqmatch;
+    // The values of the point's binary fields, lifted out of reqdata.
+    sources;
     entity;
+    // A binary handle's transfer: the control's own record, counted in place.
+    transfer;
     // Shared persistent store.
     shared;
     constructor(ctxmap, basectx) {
@@ -44,22 +52,37 @@ class Context {
         const basectrl = null == opname ? (0, StructUtility_1.getprop)(basectx, 'ctrl', this.ctrl) : this.ctrl;
         this.ctrl = (0, StructUtility_1.getprop)(ctxmap, 'ctrl', basectrl);
         this.meta = (0, StructUtility_1.getprop)(ctxmap, 'meta', (0, StructUtility_1.getprop)(basectx, 'meta', this.meta));
+        this.transfer = (0, StructUtility_1.getprop)(this.ctrl, 'transfer');
         this.config = (0, StructUtility_1.getprop)(ctxmap, 'config', (0, StructUtility_1.getprop)(basectx, 'config'));
         this.entopts = (0, StructUtility_1.getprop)(ctxmap, 'entopts', (0, StructUtility_1.getprop)(basectx, 'entopts'));
         this.options = (0, StructUtility_1.getprop)(ctxmap, 'options', (0, StructUtility_1.getprop)(basectx, 'options'));
+        this.optable = (0, StructUtility_1.getprop)(ctxmap, 'optable', (0, StructUtility_1.getprop)(basectx, 'optable'));
+        this.cleancfg = (0, StructUtility_1.getprop)(ctxmap, 'cleancfg', (0, StructUtility_1.getprop)(basectx, 'cleancfg'));
         this.entity = (0, StructUtility_1.getprop)(ctxmap, 'entity', (0, StructUtility_1.getprop)(basectx, 'entity'));
         this.shared = (0, StructUtility_1.getprop)(ctxmap, 'shared', (0, StructUtility_1.getprop)(basectx, 'shared'));
         this.opmap = (0, StructUtility_1.getprop)(ctxmap, 'opmap', (0, StructUtility_1.getprop)(basectx, 'opmap'));
-        this.data = (0, StructUtility_1.getprop)(ctxmap, 'data', {});
-        this.reqdata = (0, StructUtility_1.getprop)(ctxmap, 'reqdata', {});
-        this.match = (0, StructUtility_1.getprop)(ctxmap, 'match', {});
-        this.reqmatch = (0, StructUtility_1.getprop)(ctxmap, 'reqmatch', {});
+        this.#data = (0, StructUtility_1.getprop)(ctxmap, 'data');
+        this.#reqdata = (0, StructUtility_1.getprop)(ctxmap, 'reqdata');
+        this.#match = (0, StructUtility_1.getprop)(ctxmap, 'match');
+        this.#reqmatch = (0, StructUtility_1.getprop)(ctxmap, 'reqmatch');
         this.point = (0, StructUtility_1.getprop)(ctxmap, 'point', (0, StructUtility_1.getprop)(basectx, 'point'));
         this.spec = (0, StructUtility_1.getprop)(ctxmap, 'spec', (0, StructUtility_1.getprop)(basectx, 'spec'));
         this.result = (0, StructUtility_1.getprop)(ctxmap, 'result', (0, StructUtility_1.getprop)(basectx, 'result'));
         this.response = (0, StructUtility_1.getprop)(ctxmap, 'response', (0, StructUtility_1.getprop)(basectx, 'response'));
         this.op = this.resolveOp(opname);
     }
+    get out() { return this.#out ??= {}; }
+    set out(out) { this.#out = out; }
+    get data() { return this.#data ??= {}; }
+    set data(data) { this.#data = data; }
+    get reqdata() { return this.#reqdata ??= {}; }
+    set reqdata(reqdata) { this.#reqdata = reqdata; }
+    get match() { return this.#match ??= {}; }
+    set match(match) { this.#match = match; }
+    get reqmatch() { return this.#reqmatch ??= {}; }
+    set reqmatch(reqmatch) { this.#reqmatch = reqmatch; }
+    get current() { return this.#current ??= new WeakMap(); }
+    set current(current) { this.#current = current; }
     resolveOp(opname) {
         const entname = (0, StructUtility_1.getprop)(this.entity, 'name', '');
         const cacheKey = entname + ':' + opname;

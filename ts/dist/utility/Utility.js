@@ -2,6 +2,7 @@
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.Utility = void 0;
 const CleanUtility_1 = require("./CleanUtility");
+const codec_1 = require("./codec");
 const DoneUtility_1 = require("./DoneUtility");
 const MakeErrorUtility_1 = require("./MakeErrorUtility");
 const FeatureAddUtility_1 = require("./FeatureAddUtility");
@@ -68,6 +69,9 @@ class Utility {
     resultHeaders = ResultHeadersUtility_1.resultHeaders;
     transformRequest = TransformRequestUtility_1.transformRequest;
     transformResponse = TransformResponseUtility_1.transformResponse;
+    // The body codecs this SDK was generated with; see codec/index.
+    codec = codec_1.CODEC;
+    multipartBoundary = codec_1.CODEC.multipartBoundary;
     struct = new StructUtility_1.StructUtility();
 }
 exports.Utility = Utility;

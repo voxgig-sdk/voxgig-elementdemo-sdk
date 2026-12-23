@@ -1,6 +1,6 @@
 "use strict";
-// VENDORED: @voxgig/plugin 0.2.0 (typescript/src/Config.ts)
-// Source: https://github.com/voxgig/plugin @ 8605cdc5e68a691130ae9b585baf8c0091a66351  [tag: sdk-20261125-1959-0]
+// VENDORED: @voxgig/plugin 0.3.0 (typescript/src/Config.ts)
+// Source: https://github.com/voxgig/plugin @ f85d93d271aa76dab8e735c6d95b15902b6754ea  [tag: sdk-20261216-1154-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.normalizeconfig = normalizeconfig;
@@ -245,7 +245,10 @@ function checkshape(shape) {
     }
 }
 function isMap(v) {
-    return null != v && 'object' === typeof v && !Array.isArray(v);
+    if (null == v || 'object' !== typeof v || Array.isArray(v))
+        return false;
+    const ctor = v.constructor;
+    return !(ctor instanceof Function) || 'Object' === ctor.name;
 }
 function clone(v) {
     if (Array.isArray(v))
