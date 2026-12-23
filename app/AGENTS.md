@@ -59,12 +59,18 @@ implementation. Two options are needed, not one:
 ```ts
 const sdk = new ElementdemoSDK({
   base: 'http://localhost:8902/api/{account_id}',
-  server: { account_id: 'acc01' },
-  feature: { tokenauth: { active: true } },   // refresh-token flow
+  server: { variable: { account_id: 'acc01' } },
+  feature: { secrets: {                         // refresh-token flow
+    active: true,
+    name: 'refresh_token',
+    providers: [{ kind: 'dotenv', file: '.env' }, { kind: 'env' }],
+    exchange: { active: true },
+  } },
 })
 ```
 
-`base` carries the account template (the OpenAPI server URL), `server`
-supplies the account, and the `tokenauth` feature buys and re-buys access
-tokens. Without the last of those an SDK gets four requests in and then
-starts failing 401.
+`base` carries the account template (the OpenAPI server URL),
+`server.variable.account_id` supplies the account, and the `secrets`
+feature buys and re-buys access tokens with the refresh token it finds in
+`.env` or the environment. Without the last of those an SDK gets four
+requests in and then starts failing 401.
