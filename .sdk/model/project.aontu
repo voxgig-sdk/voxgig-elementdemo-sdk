@@ -5,7 +5,7 @@
 # regenerated so that toolchain fixes propagate. Put anything here that is a
 # decision about THIS project rather than a fact about the API.
 #
-# Included LAST by sdk.aon, after target/target-index.aon, because a key
+# Included LAST by sdk.aontu, after target/target-index.aontu, because a key
 # under main.kit.target.<t> can only refine a target that has already been
 # defined. Declared earlier, the model build fails with "Cannot unify value:
 # nil with value: string / key ext value was: nil", which names nothing that
@@ -66,7 +66,7 @@ main: kit: target: bash: publish: version: '0.1.0'
 # it is a runtime option, like every other feature —
 #
 #   new ElementdemoSDK({
-#     server: { account_id: 'acc01' },
+#     server: { variable: { account_id: 'acc01' } },
 #     feature: { secrets: {
 #       active: true,
 #       name: 'refresh_token',
@@ -82,11 +82,38 @@ main: kit: target: bash: publish: version: '0.1.0'
 # config rather than values makeOptions merges. The live suite's copy of the
 # block above lives in each target's `test/sdk-test-control.json`.
 #
-# Only `ts` carries this: the exchange is a thin layer over the vendored
-# sekreto port, and `needs: { sekreto: true }` gates the feature to targets
-# that have one. The other targets take an access token through the `apikey`
-# option and must refresh it themselves.
+# The exchange is a thin layer over the vendored sekreto port, and
+# `needs: { sekreto: true }` gates the feature to targets that have one:
+# ts, go, py and java do, bash does not. A client that leaves the feature
+# off takes an access token through the `access.token` option (below) and
+# refreshes it itself.
 main: kit: feature: secrets: active: true
+
+
+# RENAMING AN OPTION.
+#
+# The bearer credential this API reads is its ACCESS token, the one the
+# refresh token buys, so this SDK takes it at `access.token` rather than at
+# the option's id, `token`:
+#
+#   new ElementdemoSDK({ access: { token: '...' } })
+#
+# A record's `path` is where a caller sets the option. Every target reads
+# its options through the option table generated from these records, so the
+# move takes effect in all of them at once: each constructor, each REFERENCE
+# table and each generated test, and the bash target's environment variable,
+# ELEMENTDEMO_ACCESS_TOKEN.
+#
+# `was` lists the keys a caller is refused at with `option_moved`, naming
+# the key to set now. It replaces the record's own list, so it keeps
+# `apikey`, which 4.x took for every scheme, and adds `token`, the id the
+# option moves from. A constructor given either refuses it:
+#
+#   Elementdemo: the token option has moved: set access.token instead
+main: kit: option: token: {
+  path: 'access.token'
+  was: ['apikey', 'token']
+}
 
 # SEKRETO PLUGINS. The provider kinds this SDK's chain actually names, and
 # nothing else.

@@ -17,6 +17,12 @@ main: kit: target: bash: {
 
   module: name: 'elementdemo'
 
+  # The option table of sdkgen 5: the generated entry script carries one row
+  # per option this target reads, at the option's path, and the core reads
+  # every option through it (Main_bash). Generation refuses a target that
+  # declares no table, or another one.
+  provides: { option: 5 }
+
 
   # Feature sources live at `feature/<name>.sh`, not under `src/feature/`,
   # so the neutral Feature component's src-layout copy does not apply. They

@@ -6,9 +6,9 @@
 #          echo '{...}' | <cli> <entity> create  body on stdin
 #
 # Dispatches into the sourced library: <entity> <op> becomes the generated
-# projectname_<entity>_<op> function. Configuration is the library's own
-# (PROJECTENV_BASE, PROJECTENV_MODE, PROJECTENV_STORE, and the per-feature
-# switches) — see the README.
+# projectname_<entity>_<op> function. Configuration is the library's own,
+# read through its option table (PROJECTENV_BASE, PROJECTENV_TEST_ACTIVE,
+# PROJECTENV_STORE, and the per-feature switches) — see the README.
 
 set -euo pipefail
 

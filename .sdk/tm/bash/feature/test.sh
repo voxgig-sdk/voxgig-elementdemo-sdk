@@ -1,16 +1,17 @@
 # Elementdemo SDK — test feature (bash).
 #
-# The offline transport: with PROJECTENV_MODE=test every request is served
-# from a JSON store file instead of the network, so scripts and CI run with
-# no server and no credentials. The store is the same shape the other
-# targets' test mode seeds:
+# The offline transport: in test mode (PROJECTENV_TEST_ACTIVE=true, the
+# option test.active, or the feature's own feature.test.active) every
+# request is served from a JSON store file instead of the network, so
+# scripts and CI run with no server and no credentials. The store is the
+# same shape the other targets' test mode seeds:
 #
 #   { "<entity>": { "<id>": { ...record... } } }
 #
 # Point PROJECTENV_STORE at a writable copy — creates, updates and removes
 # rewrite the file. Seed it from a fixture first:
 #
-#   export PROJECTENV_MODE=test
+#   export PROJECTENV_TEST_ACTIVE=true
 #   export PROJECTENV_STORE=$(mktemp)
 #   projectname_test_seed '{"element":{"fe":{"id":"fe","name":"Iron"}}}'
 #
@@ -105,7 +106,7 @@ _projectname_feature_test_request() {
 
     *)
       _projectname_error "test_mode" \
-        "operation $op needs the live API (PROJECTENV_MODE=live)"
+        "operation $op needs the live API (unset PROJECTENV_TEST_ACTIVE)"
       return 1
       ;;
   esac

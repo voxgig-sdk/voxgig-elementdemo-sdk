@@ -19,9 +19,10 @@ The API is account-scoped and takes short-lived access tokens — see
 
 - **The account id is an SDK option.** It is the `account_id` OpenAPI server
   variable in `http://localhost:8902/api/{account_id}`, so every client must
-  pass `server: { account_id: '...' }` (or `ELEMENTDEMO_SERVER_ACCOUNT_ID`
-  for a live test run). A client constructed without it REFUSES to construct
-  rather than request a URL with a literal brace in it.
+  pass `server: { variable: { account_id: '...' } }` (or
+  `ELEMENTDEMO_SERVER_ACCOUNT_ID` for a live test run of `ts`, `go`, `py` or
+  `java`). A client constructed without it REFUSES to construct rather than
+  request a URL with a literal brace in it.
 - **The refresh token comes from `.env`.** `.env` is gitignored; copy
   [`.env.example`](.env.example) to `.env` (or `ts/.env`) for a live run. The
   TypeScript SDK reads it through the vendored sekreto dotenv provider —
@@ -43,15 +44,54 @@ The `bash` target does the same round trip in shell:
 
 ```bash
 source bash/elementdemo.sh
-export ELEMENTDEMO_SERVER_ACCOUNT_ID=acc01 ELEMENTDEMO_ENV_FILE=.env
+export ELEMENTDEMO_SERVER_VARIABLE_ACCOUNT_ID=acc01 ELEMENTDEMO_ENV_FILE=.env
 elementdemo_element_load id=fe
 ```
 
-`go`, `py` and `java` carry the account id and send a bearer credential, but
-have no automatic refresh: the `secrets` feature is gated on the vendored
-sekreto port (`needs: { sekreto: true }`), which only `ts` has today. They
-take an access token through the `apikey` option and must refresh it
-themselves.
+The `bash` target reads each option from the variable named for its path
+(`server.variable.account_id` is `ELEMENTDEMO_SERVER_VARIABLE_ACCOUNT_ID`),
+and refuses the names it read before sdkgen 5, such as
+`ELEMENTDEMO_SERVER_ACCOUNT_ID` and `ELEMENTDEMO_APIKEY`, so export those
+only for the command that runs a live suite, as above.
+
+`go`, `py` and `java` generate the `secrets` feature too, since each carries
+a sekreto port. A client that leaves it off takes an access token through
+the `access.token` option and must refresh it itself.
+
+## Renaming an option
+
+Every option a client takes has a record in the model, keyed by its id, and
+the record's `path` is where a caller sets it. This project renames one:
+the bearer credential is the API's ACCESS token, so the SDK takes it at
+`access.token` rather than at its id, `token`. The record is in
+`.sdk/model/project.aontu`:
+
+```
+main: kit: option: token: {
+  path: 'access.token'
+  was: ['apikey', 'token']
+}
+```
+
+`was` lists the keys a client refuses with `option_moved`. It replaces the
+record's own list, which named only `apikey`, so it keeps that and adds
+`token`. Every target reads its options through the option table generated
+from these records, so the one record moves the option everywhere:
+
+- `ts`, `go`, `py` and `java` take `access: { token: '...' }` (or each
+  language's form of it). A client given `token` or `apikey` refuses to
+  construct, naming the key to set: `Elementdemo: the token option has
+  moved: set access.token instead`. Each SDK's generated `construction`
+  test checks every key its table moves, these two included.
+- `bash` reads the credential from `ELEMENTDEMO_ACCESS_TOKEN`, and fails a
+  request made with `ELEMENTDEMO_TOKEN` or `ELEMENTDEMO_APIKEY` set, with
+  the same `option_moved` message, before anything is sent.
+  `bash/test/run.sh` checks both on a live request answered by a stand-in
+  for curl.
+- Each `REFERENCE.md` lists the option at `access.token`.
+
+Moving `path` alone does not refuse the id: a client given `token` is told
+the option moved only because `was` names it.
 
 ## Before committing
 

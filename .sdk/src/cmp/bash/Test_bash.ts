@@ -14,6 +14,7 @@ import * as Path from 'node:path'
 
 import {
   cmp, each, Folder, File, Content, Fragment, entityRelationName,
+  paramAncestors,
 } from '@voxgig/sdkgen'
 
 import { KIT, getModelPath } from '@voxgig/apidef'
@@ -26,10 +27,12 @@ const Test = cmp(function Test(props: any) {
     .filter((e: any) => false !== e.active)
     .sort((a: any, b: any) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0)
 
-  // An ancestor is a model path (`$.main.kit.entity.element`); its id
-  // field is the entity's name plus `_id`.
+  // A parent by path parameter names the entity by model path
+  // (`$.main.kit.entity.element`); its id field is that entity's name plus
+  // `_id`. `paramAncestors` reads either form of a link, the string an older
+  // model holds and the `{ kind, entity }` record apidef 10 writes.
   const parentsOf = (e: any) =>
-    ((e.relations || {}).ancestors || [])
+    paramAncestors(e)
       .flat()
       .map((a: string) => entityRelationName(a) + '_id')
 

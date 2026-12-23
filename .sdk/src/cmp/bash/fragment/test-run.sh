@@ -11,7 +11,7 @@ set -u
 _run_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "${_run_dir}/../SDKENTRY"
 
-export PROJECTENV_MODE=test
+export PROJECTENV_TEST_ACTIVE=true
 PROJECTENV_STORE=$(mktemp)
 export PROJECTENV_STORE
 SEED0=$(mktemp)
@@ -129,7 +129,7 @@ if declare -F projectname_elementcard_render > /dev/null 2>&1; then
 +---------+'
 
   if [ -n "CARD_ENTITY" ]; then
-    export PROJECTENV_ELEMENTCARD_ACTIVE=1
+    export PROJECTENV_FEATURE_ELEMENTCARD_ACTIVE=1
     tmpstore=$(mktemp)
     cp "$PROJECTENV_STORE" "$tmpstore"
     jq '.CARD_ENTITY = ((.CARD_ENTITY // {}) + {cardtest01: {id: "cardtest01",
@@ -140,7 +140,7 @@ if declare -F projectname_elementcard_render > /dev/null 2>&1; then
     projectname_CARD_ENTITY_load id=cardtest01 > /dev/null
     t "elementcard hook fires on load" "$PROJECTNAME_ELEMENTCARD_COUNT" "1"
     t "elementcard hook renders the record" "$PROJECTNAME_ELEMENTCARD_LAST" "$expected_card"
-    unset PROJECTENV_ELEMENTCARD_ACTIVE
+    unset PROJECTENV_FEATURE_ELEMENTCARD_ACTIVE
   fi
 fi
 
@@ -156,31 +156,37 @@ fi
 
 if declare -F _projectname_base > /dev/null 2>&1; then
 
-  # A templated server URL resolves from PROJECTENV_SERVER_<NAME>.
+  _bvar=$(_projectname_option_var base)
+
+  # A templated server URL resolves from the option server.variable.<name>,
+  # read from the variable the option table names for it.
   if [ 0 -lt "${#PROJECTNAME_SDK_SERVER_VARS[@]}" ]; then
     _svar="${PROJECTNAME_SDK_SERVER_VARS[0]}"
-    _svar_up=$(printf '%s' "$_svar" | tr '[:lower:]' '[:upper:]')
+    _svar_env=$(_projectname_option_var "server.variable.${_svar}")
 
     # Unset: a hard error, not an empty substitution. An empty one would
     # address the wrong resource and answer 404 far from the cause.
-    eval "unset PROJECTENV_SERVER_${_svar_up}"
-    _projectname_base > /dev/null 2>&1
-    t_fails "base rejects a missing server variable" "$?"
+    unset "$_svar_env"
+    _err=$(_projectname_base 2>&1 >/dev/null)
+    t "base rejects a missing server variable" \
+      "$(jq -r '.error' <<< "$_err")" "server_var_required"
+    t "the refusal names the variable to set" \
+      "$(jq -r '.message | endswith(" set '"$_svar_env"'")' <<< "$_err")" "true"
 
-    eval "export PROJECTENV_SERVER_${_svar_up}=acct01"
+    export "$_svar_env=acct01"
+    _default_base=$(_projectname_option base)
     _base=$(_projectname_base)
     t "base substitutes the server variable" \
-      "$_base" "${PROJECTNAME_SDK_DEFAULT_BASE//\{$_svar\}/acct01}"
+      "$_base" "${_default_base//\{$_svar\}/acct01}"
 
     case "$_base" in
       *"{"*) t "base leaves no placeholder" "placeholder: $_base" "none" ;;
       *)     t "base leaves no placeholder" "none" "none" ;;
     esac
 
-    # PROJECTENV_BASE still overrides the whole URL, placeholders and all.
-    PROJECTENV_BASE="http://example.test/v9/{$_svar}" \
-      t "explicit base is still substituted" \
-      "$(PROJECTENV_BASE="http://example.test/v9/{$_svar}" _projectname_base)" \
+    # The base option still overrides the whole URL, placeholders and all.
+    t "explicit base is still substituted" \
+      "$(export "$_bvar=http://example.test/v9/{$_svar}"; _projectname_base)" \
       "http://example.test/v9/acct01"
   fi
 
@@ -202,18 +208,92 @@ if declare -F _projectname_base > /dev/null 2>&1; then
 
   rm -f "$_envfile"
 
-  # The credential: an explicit apikey is used as-is and buys nothing.
-  unset PROJECTNAME_SDK_ACCESS_TOKEN
-  PROJECTENV_APIKEY=ak-explicit _projectname_credential
-  t "an explicit apikey is the credential" "$PROJECTNAME_SDK_CREDENTIAL" "ak-explicit"
+  if [ -n "${PROJECTNAME_SDK_CREDENTIAL_OPTION:-}" ]; then
+    _cvar=$(_projectname_option_var "$PROJECTNAME_SDK_CREDENTIAL_OPTION")
 
-  # With neither an apikey nor a reachable refresh token, the credential is
-  # empty and no Authorization header is sent — an API that declares no
-  # auth reaches exactly this.
-  unset PROJECTENV_APIKEY
+    # The credential: one given in the credential option is used as-is and
+    # buys nothing.
+    unset PROJECTNAME_SDK_ACCESS_TOKEN
+    export "$_cvar=ak-explicit"
+    _projectname_credential
+    t "a given credential is the credential" "$PROJECTNAME_SDK_CREDENTIAL" "ak-explicit"
+
+    # auth.active false sends none, even where one is given.
+    export "$(_projectname_option_var auth.active)=false"
+    _projectname_credential
+    t "auth.active false sends no credential" "$PROJECTNAME_SDK_CREDENTIAL" ""
+    unset "$(_projectname_option_var auth.active)"
+    unset "$_cvar"
+  fi
+
+  # With neither a given credential nor a reachable refresh token, the
+  # credential is empty and no Authorization header is sent — an API that
+  # declares no auth reaches exactly this.
   unset PROJECTNAME_SDK_ACCESS_TOKEN
   PROJECTENV_ENV_FILE=/nonexistent/.env _projectname_credential
   t "no credential available leaves it empty" "$PROJECTNAME_SDK_CREDENTIAL" ""
+fi
+
+
+# ---------------------------------------------------------------------------
+# The option table.
+#
+# Every option is read from the variable named for the path a caller sets
+# it at, and a variable named for a key an option has left fails the
+# request before anything is sent, as the other targets' constructors
+# refuse it.
+
+if declare -F _projectname_refused > /dev/null 2>&1; then
+
+  # Each variable the table refuses fails with its own code.
+  _refusals=0
+  for _row in "${PROJECTNAME_SDK_REFUSED[@]:-}"; do
+    [ -n "$_row" ] || continue
+    _var="${_row%%|*}"
+    _rest="${_row#*|}"
+    _err=$( (export "$_var=sample"; _projectname_refused) 2>&1 >/dev/null )
+    t "$_var is refused" "$(jq -r '.error' <<< "$_err")" "${_rest%%|*}"
+    _refusals=$((_refusals + 1))
+  done
+  echo "option table: refused $_refusals variable(s)"
+
+  # This project moves the bearer token from its id, `token`, to
+  # `access.token` (.sdk/model/project.aontu). Both halves of the move, on
+  # a live request with curl stubbed: the new key's variable carries the
+  # credential, and the former keys fail before anything is sent.
+  if [ -n "${PROJECTNAME_SDK_CREDENTIAL_OPTION:-}" ] && [ -n "CARD_ENTITY" ]; then
+    _cvar=$(_projectname_option_var "$PROJECTNAME_SDK_CREDENTIAL_OPTION")
+    t "the token option is read at access.token" "$_cvar" "PROJECTENV_ACCESS_TOKEN"
+
+    _sent=$(mktemp)
+    _live() { # variable=value ...: one live load, answered by the stub
+      (
+        unset PROJECTENV_TEST_ACTIVE PROJECTNAME_SDK_ACCESS_TOKEN
+        curl() { printf '%s\n' "$@" > "$_sent"; printf '{"id":"cardtest01"}\n200'; }
+        export "$_bvar=http://example.test"
+        export PROJECTENV_ENV_FILE=/nonexistent/.env
+        local _kv
+        for _kv in "$@"; do export "$_kv"; done
+        projectname_CARD_ENTITY_load id=cardtest01
+      )
+    }
+
+    : > "$_sent"
+    _live "$_cvar=ak-new" > /dev/null 2>&1
+    t "a live request carries the credential set at access.token" \
+      "$(grep -c "^${PROJECTNAME_SDK_AUTH_NAME}: .*ak-new$" "$_sent")" "1"
+
+    for _former in token apikey; do
+      : > "$_sent"
+      _err=$(_live "PROJECTENV_$(printf '%s' "$_former" | tr '[:lower:]' '[:upper:]')=ak-old" \
+        2>&1 >/dev/null)
+      t "$_former is refused as moved" "$(jq -r '.error' <<< "$_err")" "option_moved"
+      t "$_former names access.token" "$(jq -r '.message' <<< "$_err")" \
+        "ProjectName: the $_former option has moved: set access.token instead"
+      t "$_former sends nothing" "$(wc -c < "$_sent" | tr -d ' ')" "0"
+    done
+    rm -f "$_sent"
+  fi
 fi
 
 echo "pass $PASS fail $FAIL total $((PASS + FAIL))"
