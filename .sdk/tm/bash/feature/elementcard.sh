@@ -4,9 +4,12 @@
 # mass) as an ASCII periodic-table tile. Shape-triggered, not entity-bound:
 # any single-record result with those four fields gets a card.
 #
-#   PROJECTENV_ELEMENTCARD_ACTIVE=1   switch on
-#   PROJECTENV_ELEMENTCARD_PRINT=1    also print each card (stderr, so
-#                                     stdout stays clean JSON)
+#   PROJECTENV_FEATURE_ELEMENTCARD_ACTIVE=1   switch on
+#   PROJECTENV_FEATURE_ELEMENTCARD_PRINT=1    also print each card (stderr,
+#                                             so stdout stays clean JSON)
+#
+# Both are read through the option table, as feature.elementcard.active
+# and feature.elementcard.print.
 #
 # State mirrors the other targets' client._elementcard record:
 # PROJECTNAME_ELEMENTCARD_COUNT and PROJECTNAME_ELEMENTCARD_LAST.
@@ -59,8 +62,7 @@ projectname_feature_elementcard_PreResult() {
   PROJECTNAME_ELEMENTCARD_LAST=$(projectname_elementcard_render "$RESULT_BODY")
   PROJECTNAME_ELEMENTCARD_COUNT=$((PROJECTNAME_ELEMENTCARD_COUNT + 1))
 
-  if [ "1" = "${PROJECTENV_ELEMENTCARD_PRINT:-}" ] \
-    || [ "true" = "${PROJECTENV_ELEMENTCARD_PRINT:-}" ]; then
+  if _projectname_truthy "$(_projectname_option feature.elementcard.print)"; then
     printf '%s\n' "$PROJECTNAME_ELEMENTCARD_LAST" >&2
   fi
 }

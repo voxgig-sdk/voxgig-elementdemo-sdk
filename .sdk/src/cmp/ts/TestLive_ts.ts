@@ -1,5 +1,6 @@
-import { cmp, File, Content, entityCollection, liveHint, pointFacts, liveStrict, liveStrictNote, fact } from '@voxgig/sdkgen'
+import { cmp, File, Content, entityCollection, liveHint, pointFacts, liveStrict, liveStrictNote, fact, activeArgs } from '@voxgig/sdkgen'
 import { KIT, nom } from '@voxgig/apidef'
+import { parsedJson } from './utility_ts'
 
 const TestLive = cmp(function TestLive(props: any) {
   const model = props.ctx$.model
@@ -20,7 +21,7 @@ const TestLive = cmp(function TestLive(props: any) {
         const same = operation.points.filter((p: any) => JSON.stringify(p.q || {}) === JSON.stringify(point.q || {}))
         plan.push({ entity: entity.name, accessor: nom(entity, 'Name'), op,
           id: point.m + ' ' + point.o, contractVersion: 1, kind: point.k, graphql: point.gq, path: point.o, method: point.m,
-          action: point.q?.$action, rename: point.r, args: point.g, facts, reachable: same.length === 1 })
+          action: point.q?.$action, rename: point.r, args: activeArgs(point.g), facts, reachable: same.length === 1 })
       }
     }
   }
@@ -30,10 +31,11 @@ const TestLive = cmp(function TestLive(props: any) {
 import { SDK } from '..'
 import { runLiveScenarios } from './live-scenarios'
 import { loadEnvLocal } from './utility'
+import { atPath } from './utility/index'
 loadEnvLocal(__dirname + '/../${props.ctx$.stdrep.SDKREL}/.env.local')
 ${liveStrictNote(liveStrict(model, props.target.name), '//')}
 test('live operation coverage', { skip: process.env.${ENVVAR.live} !== 'TRUE' }, async (t) => {
-  await runLiveScenarios(SDK, ${JSON.stringify(plan, null, 2)}, '${ENVVAR.prefix}', { server: { ${server} }, secret: process.env.${ENVVAR.secret} }, { strict: ${liveStrict(model, props.target.name)}, t })
+  await runLiveScenarios(SDK, ${parsedJson(plan)}, '${ENVVAR.prefix}', { server: { variable: { ${server} } }, secret: process.env.${ENVVAR.secret} }, { strict: ${liveStrict(model, props.target.name)}, t }, atPath)
 })
 `))
 })

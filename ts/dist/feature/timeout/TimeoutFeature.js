@@ -2,6 +2,7 @@
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.TimeoutFeature = void 0;
 const BaseFeature_1 = require("../base/BaseFeature");
+const TransferUtility_1 = require("../../utility/TransferUtility");
 // Per-request timeout. Wraps the active transport and races each attempt
 // against a deadline; if the deadline wins, the request resolves to a
 // timeout error instead of hanging. The `AbortController` behind
@@ -28,6 +29,10 @@ class TimeoutFeature extends BaseFeature_1.BaseFeature {
         };
     }
     async _withTimeout(ctx, url, fetchdef, inner) {
+        // A file transfer is bounded by its connect and idle limits instead.
+        if (null != (0, TransferUtility_1.transferOf)(ctx, fetchdef)) {
+            return (0, TransferUtility_1.timedTransfer)(ctx, fetchdef, (def) => inner(ctx, url, def));
+        }
         const ms = null == this._options.ms ? 30000 : this._options.ms;
         if (0 >= ms) {
             return inner(ctx, url, fetchdef);
@@ -61,16 +66,18 @@ class TimeoutFeature extends BaseFeature_1.BaseFeature {
             }
         });
         try {
-            const res = await Promise.race([
-                Promise.resolve().then(() => inner(ctx, url, fetchdef)),
-                timeout,
-            ]);
-            if (res instanceof Error && res.code === 'timeout' && null != controller) {
-                try {
-                    controller.abort();
+            const sent = Promise.resolve().then(() => inner(ctx, url, fetchdef));
+            const res = await Promise.race([sent, timeout]);
+            if (res instanceof Error && res.code === 'timeout') {
+                // A transport that does not heed the abort still answers; that is let go.
+                sent.then(TransferUtility_1.cancelBody, () => undefined);
+                if (null != controller) {
+                    try {
+                        controller.abort();
+                    }
+                    catch (_e) { }
+                    this._track(ctx, ms);
                 }
-                catch (_e) { }
-                this._track(ctx, ms);
             }
             return res;
         }

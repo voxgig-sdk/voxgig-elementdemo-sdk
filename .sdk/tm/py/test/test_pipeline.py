@@ -13,16 +13,22 @@
 #   result_body utility (it has no parse guard), so that ts case is
 #   omitted.
 
+import base64
 import re
 
 import pytest
 
 from projectname_sdk import ElementdemoSDK
+from projectname_sdk.config import shared_config
 from projectname_sdk.core.error import ElementdemoError
+from projectname_sdk.core.operation import ElementdemoOperation
 from projectname_sdk.core.result import ElementdemoResult
 from projectname_sdk.core.response import ElementdemoResponse
 from projectname_sdk.core.spec import ElementdemoSpec
 from projectname_sdk.feature.base_feature import ElementdemoBaseFeature
+from projectname_sdk.utility.option import DERIVED, option
+
+from test.runner import at_home, at_path, credential
 
 
 def _client():
@@ -34,6 +40,14 @@ def _ctx(client, opname="load", ctrl=None):
     if ctrl is not None:
         ctxmap["ctrl"] = ctrl
     return client._utility.make_context(ctxmap, client.get_root_ctx())
+
+
+def _own(ctx, options):
+    """A context with options of its own, read as make_options would read
+    them: at this SDK's paths, and without the client's table."""
+    ctx.options = at_path(options)
+    ctx.optable = None
+    return ctx
 
 
 def _full_spec():
@@ -67,8 +81,7 @@ class TestMakePointAndMakeSpec:
 
     def test_make_point_rejects_a_disallowed_operation(self):
         client = _client()
-        ctx = _ctx(client, opname="nope")
-        ctx.options = {"allow": {"op": "load"}}
+        ctx = _own(_ctx(client, opname="nope"), {"allow": {"op": ["load"]}})
         _, err = client._utility.make_point(ctx)
         assert err is not None
         assert err.code == "point_op_allow"
@@ -110,6 +123,83 @@ class TestMakePointAndMakeSpec:
         out, err = client._utility.make_point(ctx)
         assert out is None
         assert err is denied
+
+    def test_an_allow_list_entry_may_name_an_action(self):
+        # `<entity>.<op>:<action>` names one action; `<entity>.<op>` and
+        # `<op>` name every action of the operation.
+        client = _client()
+        plain = {"method": "GET", "parts": ["episode", "{id}"],
+                 "select": {"exist": ["id"]}}
+        audio = {"method": "GET", "parts": ["episode", "{id}", "audio"],
+                 "select": {"exist": ["id"], "$action": "audio"}}
+
+        def point(allow, reqmatch):
+            ctx = _ctx(client, opname="load")
+            ctx.op = ElementdemoOperation({"name": "load", "entity": "episode",
+                                           "input": "match",
+                                           "points": [plain, audio]})
+            _own(ctx, {"allow": {"op": [allow]}})
+            ctx.reqmatch = reqmatch
+            ctx.match = {}
+            out, err = client._utility.make_point(ctx)
+            return err if err is not None else out
+
+        AUDIO = {"$action": "audio", "id": "e1"}
+        RECORD = {"id": "e1"}
+        assert point("episode.load:audio", AUDIO) is audio
+        assert point("episode.load:audio", RECORD).code == "point_op_allow"
+        assert point("Episode.Load:AUDIO", AUDIO) is audio
+        refused = point("episode.load:video", AUDIO)
+        assert refused.code == "point_op_allow"
+        assert 'Operation "load:audio"' in str(refused)
+        assert point("episode.load", AUDIO) is audio
+        assert point("load", AUDIO) is audio
+        assert point("load", RECORD) is plain
+        assert point("list", RECORD).code == "point_op_allow"
+
+    def test_a_create_reaches_the_route_its_match_or_a_default_fills(self):
+        client = _client()
+        byid = {"method": "POST", "parts": ["pet", "{id}"],
+                "args": {"params": [{"name": "id", "orig": "petId"}]},
+                "select": {"exist": ["id"]}}
+        plain = {"method": "POST", "parts": ["pet"], "args": {"params": []}, "select": {}}
+
+        def create(params=None, match=None, reqdata=None):
+            ctx = _ctx(client, opname="create")
+            ctx.op = ElementdemoOperation({"name": "create", "entity": "pet",
+                                           "input": "data", "points": [byid, plain]})
+            _own(ctx, {**at_home(ctx.options), "params": params or {}})
+            ctx.match = match or {}
+            ctx.reqmatch = {}
+            ctx.reqdata = reqdata or {}
+            ctx.data = {}
+            out, err = client._utility.make_point(ctx)
+            assert err is None
+            return out
+
+        assert create(match={"id": 101}) is byid
+        assert create(params={"id": 101}) is byid
+        assert create(params={"petId": 101}) is byid
+        assert create(reqdata={"id": 101}) is byid
+        assert create() is plain
+
+    def test_the_route_the_call_names_most_closely_wins(self):
+        client = _client()
+        header = [{"name": "lw_client", "orig": "Lw-Client"}]
+        users = {"method": "GET", "parts": ["v2", "users"],
+                 "args": {"header": header, "params": []},
+                 "select": {"exist": ["lw_client"]}}
+        seat = {"method": "GET", "parts": ["v2", "seats", "{seat_id}", "users"],
+                "args": {"header": header, "params": [{"name": "seat_id", "orig": "id"}]},
+                "select": {"exist": ["seat_id"]}}
+        ctx = _ctx(client, opname="list")
+        ctx.op = ElementdemoOperation({"name": "list", "entity": "user",
+                                       "input": "match", "points": [users, seat]})
+        ctx.reqmatch = {"seat_id": "p1", "lw_client": "h1"}
+        ctx.match = {}
+        out, err = client._utility.make_point(ctx)
+        assert err is None
+        assert out is seat
 
     def test_make_spec_short_circuits_a_feature_supplied_spec(self):
         client = _client()
@@ -267,6 +357,87 @@ class TestMakeResult:
         assert out is preset
 
 
+class TestListedRecords:
+
+    ITEMS = [{"id": "item0"}, {"id": "item1"}, {"id": "item2"}]
+
+    # The first entity the client makes, whatever this API names it.
+    @staticmethod
+    def _entity(client):
+        for attr in sorted(dir(client)):
+            acc = getattr(client, attr, None) if attr[:1].isupper() else None
+            if not callable(acc):
+                continue
+            try:
+                ent = acc()
+            except Exception:
+                continue
+            if callable(getattr(ent, "make", None)):
+                return ent
+        pytest.skip("this SDK has no entity")
+
+    # A hook that records each name it fires, in front of the client's own.
+    @staticmethod
+    def _recording(utility, fired):
+        hook = utility.feature_hook
+
+        def recording(ctx, name):
+            fired.append(name)
+            return hook(ctx, name)
+        utility.feature_hook = recording
+
+    def test_each_record_is_one_entity_on_the_client_utility_with_each_hook_once(self):
+        client = _client()
+        ent = self._entity(client)
+        utility = client.get_root_ctx().utility
+        fired = []
+        self._recording(utility, fired)
+
+        ctx = utility.make_context({"opname": "list"}, ent._entctx)
+        ctx.spec = _full_spec()
+        ctx.result = ElementdemoResult({"resdata": [dict(item) for item in self.ITEMS]})
+        result, err = utility.make_result(ctx)
+        assert err is None
+
+        counts = [fired.count(name) for name in ("PostConstructEntity", "SetData", "GetData")]
+        assert counts == [3, 3, 0]
+        for listed in result.resdata:
+            assert listed._utility is utility
+        assert [listed.data_get() for listed in result.resdata] == self.ITEMS
+
+    def test_an_entity_context_makes_its_maps_when_first_read(self):
+        ctx = self._entity(_client())._entctx
+        for name in ("out", "data", "reqdata", "match", "reqmatch"):
+            assert vars(ctx).get("_" + name, {}) is None, name + " was made before it was read"
+            made = getattr(ctx, name)
+            assert made == {}
+            assert getattr(ctx, name) is made
+
+    def test_an_entity_sees_a_utility_member_the_client_sets_after_the_entity_was_made(self):
+        client = _client()
+        ent = self._entity(client)
+        seen = []
+        self._recording(client.get_root_ctx().utility, seen)
+        ent.data_set({"id": "item0"})
+        assert seen == ["SetData"]
+
+
+class TestGetUtility:
+
+    def test_the_copy_holds_every_member_the_client_utility_holds(self):
+        client = _client()
+        utility = client._utility
+        markers = {name: "marker:" + name for name in vars(utility) if "custom" != name}
+        for name, marker in markers.items():
+            setattr(utility, name, marker)
+        utility.custom = {"extra": "marker:custom"}
+
+        copied = client.get_utility()
+        assert {name: getattr(copied, name, None) for name in markers} == markers
+        assert copied.custom == utility.custom
+        assert copied.custom is not utility.custom
+
+
 class TestMakeRequest:
 
     def _util_with_fetcher(self, client, fetcher):
@@ -329,6 +500,31 @@ class TestMakeRequest:
         ctx.spec = _full_spec()
         ctx.utility.make_request(ctx)
         assert ctx.ctrl.explain.get("fetchdef") is not None
+
+    def test_the_cleaned_explain_record_keeps_the_body_size_never_a_sensitive_field(self):
+        field = "CANARY-PW-j4k8m2n6p0"
+        sent = {}
+
+        def fetcher(_ctx, _url, fetchdef):
+            sent["body"] = fetchdef.get("body")
+            return ({"status": 200, "statusText": "OK"}, None)
+
+        client = _client()
+        ctx = _ctx(client, ctrl={"explain": {}})
+        ctx.utility = self._util_with_fetcher(client, fetcher)
+        ctx.spec = _full_spec()
+        ctx.spec.method = "POST"
+        ctx.spec.body = {"password": field, "title": "t"}
+        ctx.utility.make_request(ctx)
+        ctx.ctrl.explain["spec"] = ctx.spec
+        ctx.result.ok = True
+        ctx.utility.done(ctx)
+        assert isinstance(sent["body"], str) and field in sent["body"]
+        assert field not in repr(ctx.ctrl.explain)
+        fetchdef = ctx.ctrl.explain["fetchdef"]
+        assert "body" not in fetchdef
+        assert fetchdef["bodySize"] == len(sent["body"])
+        assert fetchdef["method"] == "POST"
 
     def test_a_fetchdef_error_surfaces_as_a_response_error(self):
         client = _client()
@@ -501,18 +697,34 @@ class TestPrepareAuth:
     # probe key, with no scheme prefix and nothing else in the bag.
     COOKIE_PAIR = re.compile(r"^[^=;]+=K$")
 
+    # The first scheme decides what goes out: a key or a token as it is, HTTP
+    # Basic the user and password joined and base64-encoded (RFC 7617).
+    BASIC = "basic" == ((shared_config().get("schemes") or [{}])[0] or {}).get("kind")
+
+    # A key, a token or a Basic pair: a static scheme that does not sign, so
+    # prepare_auth places it.
+    STATIC = ((shared_config().get("schemes") or [{}])[0] or {}).get("kind") in (
+        "apikey", "bearer", "basic")
+
+    @staticmethod
+    def _b64(text):
+        return base64.b64encode(text.encode("utf-8")).decode("ascii")
+
+    def _sent(self, key, password=None):
+        return self._b64(key + ":" + (password or "")) if self.BASIC else key
+
     class _AuthClient:
         def __init__(self, options):
-            self._options = options
+            self.options = options
 
-        def options_map(self):
-            return self._options
-
-    # Fake client so the exact options.auth / apikey shape is controlled.
+    # Fake client so the exact options shape is controlled. A context with no
+    # table and no options of its own reads its client's.
     def _auth_ctx(self, client, options, spec):
         utility = client._utility
         ctx = utility.make_context({"opname": "load"}, client.get_root_ctx())
-        ctx.client = self._AuthClient(options)
+        ctx.client = self._AuthClient(at_path(options))
+        ctx.options = None
+        ctx.optable = None
         ctx.spec = spec
         return ctx
 
@@ -525,14 +737,6 @@ class TestPrepareAuth:
         # A cookie credential rides the header bag, because a cookie IS a
         # header.
         return spec.query if "query" == where else spec.headers
-
-    @staticmethod
-    def _auth(prefix):
-        # `basic: false` is explicit: an HTTP Basic API's generated config
-        # carries `auth.basic: true`, and a client that merges it in takes a
-        # branch that needs a secret as well. With none supplied that branch
-        # deliberately writes nothing, which the probe reads as a public API.
-        return {"prefix": prefix, "basic": False}
 
     # Run prepare_auth with both containers present and see which one the
     # generated utility writes to, and under what name. None means this SDK
@@ -556,16 +760,12 @@ class TestPrepareAuth:
         return None
 
     def _credential(self, client):
-        return self._probe(
-            client, {"apikey": "K", "auth": self._auth("Bearer")})
+        return self._probe(client, {**credential("K"), "auth": {"prefix": "Bearer"}})
 
-    # Every credential this SDK could possibly place: both credentials and
-    # Basic switched on, so whichever branch the API has, something lands
-    # unless the API is public.
+    # Every credential this SDK could place: each slot its scheme binds set,
+    # so something lands unless the API is public.
     def _any_credential(self, client):
-        return self._probe(client, {
-            "apikey": "K", "secret": "S",
-            "auth": {"prefix": "Bearer", "basic": True}})
+        return self._probe(client, {**credential("K", "S"), "auth": {"prefix": "Bearer"}})
 
     def _placed(self, client, options, seed=None):
         cred = self._credential(client)
@@ -582,8 +782,7 @@ class TestPrepareAuth:
 
     def test_guards_a_missing_spec(self):
         client = _client()
-        ctx = self._auth_ctx(client,
-                             {"auth": self._auth(""), "apikey": "K"}, None)
+        ctx = self._auth_ctx(client, {"auth": {"prefix": ""}, **credential("K")}, None)
         _, err = client._utility.prepare_auth(ctx)
         assert err.code == "auth_no_spec"
 
@@ -591,16 +790,18 @@ class TestPrepareAuth:
     # probe misses: every one of them takes the public-API path instead.
     def test_the_probe_finds_the_credential_this_sdk_places(self):
         client = _client()
-        assert (self._credential(client) is None) == (
-            self._any_credential(client) is None)
+        cred = self._credential(client)
+        assert (cred is None) == (self._any_credential(client) is None)
+        assert cred is not None or not self.STATIC, \
+            "the probe found nothing where the primary scheme places a credential"
 
-    def test_the_apikey_is_placed_where_this_api_puts_it(self):
+    def test_the_credential_is_placed_where_this_api_puts_it(self):
         client = _client()
         cred = self._credential(client)
         if cred is None:
             # A public API places nothing, and that is the whole assertion.
             assert self._placed(
-                client, {"apikey": "K", "auth": self._auth("Bearer")}) is None
+                client, {**credential("K"), "auth": {"prefix": "Bearer"}}) is None
             return
         assert cred["where"] in ("headers", "query")
         if "" != cred["pair"]:
@@ -610,29 +811,44 @@ class TestPrepareAuth:
             return
         # A header credential is prefix-joined; a query credential is the raw
         # key, because a query parameter has nowhere to put a scheme name.
-        assert cred["value"] == ("K" if "query" == cred["where"] else "Bearer K")
+        assert cred["value"] == ("Bearer " + self._sent("K") if "headers" == cred["where"] else "K")
 
-    def test_a_raw_apikey_goes_in_as_is(self):
+    def test_a_raw_credential_goes_in_as_is(self):
         client = _client()
         cred = self._credential(client)
-        expected = None if cred is None else cred["pair"] + "K"
-        assert self._placed(
-            client, {"apikey": "K", "auth": self._auth("")}) == expected
+        expected = None if cred is None else cred["pair"] + self._sent("K")
+        assert self._placed(client, {**credential("K"), "auth": {"prefix": ""}}) == expected
 
-    def test_an_empty_apikey_drops_the_credential(self):
+    def test_an_empty_credential_drops_it(self):
         client = _client()
         assert self._placed(
-            client, {"apikey": "", "auth": self._auth("Bearer")},
-            "stale") is None
+            client, {**credential(""), "auth": {"prefix": "Bearer"}}, "stale") is None
 
-    def test_a_public_api_with_no_auth_block_drops_the_credential(self):
-        client = _client()
-        assert self._placed(client, {"apikey": "K"}, "stale") is None
-
-    def test_a_missing_apikey_option_drops_the_credential(self):
+    def test_auth_switched_off_drops_the_credential(self):
         client = _client()
         assert self._placed(
-            client, {"auth": self._auth("Bearer")}, "stale") is None
+            client, {**credential("K"), "auth": {"active": False}}, "stale") is None
+
+    def test_a_missing_credential_option_drops_the_credential(self):
+        client = _client()
+        assert self._placed(client, {"auth": {"prefix": "Bearer"}}, "stale") is None
+
+    # HTTP Basic joins the user with a password, which may be empty (RFC
+    # 7617): Lob documents its key as the user with a blank password.
+    def test_http_basic_sends_the_user_with_a_blank_password(self):
+        if not self.BASIC:
+            return
+        client = _client()
+        cred = self._credential(client)
+        assert cred is not None and "headers" == cred["where"] and "" == cred["pair"], \
+            "the probe did not find the Basic credential in the headers: " + repr(cred)
+        basic = {"prefix": "Basic"}
+        assert self._placed(client, {**credential("K", "S"), "auth": basic}) == \
+            "Basic " + self._b64("K:S")
+        assert self._placed(client, {**credential("K"), "auth": basic}) == "Basic " + self._b64("K:")
+        assert self._placed(client, {**credential("K", ""), "auth": basic}) == \
+            "Basic " + self._b64("K:")
+        assert self._placed(client, {**credential("", "S"), "auth": basic}, "stale") is None
 
 
 class TestResultHelpers:
@@ -658,18 +874,20 @@ class TestResultHelpers:
 class TestFeatureOrder:
     # options["feature"] accepts an ordered LIST (developer
     # add-order) or a map (defaults test-first); make_options records the
-    # resolved order in __derived__.featureorder.
+    # resolved order in the option table.
 
+    # The config declares each feature named here: make_options refuses any other.
     def _resolve(self, feature):
         client = _client()
         ctx = client._utility.make_context({
             "client": client,
             "utility": client._utility,
             "options": {"feature": feature},
-            "config": {"options": {}},
+            "config": {"options": {},
+                       "feature": {"cache": {}, "metrics": {}, "retry": {}, "test": {}}},
         }, None)
-        opts = client._utility.make_options(ctx)
-        return ",".join(opts["__derived__"]["featureorder"])
+        client._utility.make_options(ctx)
+        return ",".join(option(ctx, DERIVED["featureorder"]))
 
     def test_map_form_is_test_first(self):
         assert self._resolve(

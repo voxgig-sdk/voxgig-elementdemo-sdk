@@ -16,7 +16,7 @@ public final class Media {
 
   // The data key holding a raw request body. Like `$action`, it can never be
   // a declared argument name.
-  static final String RAW_BODY = "$body";
+  public static final String RAW_BODY = "$body";
 
   private Media() {}
 
@@ -28,6 +28,37 @@ public final class Media {
 
   // The declared JSON type alone, else every declared type in the model's
   // order; null when no success response declares a body.
+  // Every response type a point declares, in model order.
+  static List<String> declaredMedia(Object point) {
+    Object res = Struct.getprop(point, "response");
+    List<String> types = new ArrayList<>();
+    Object media = Struct.getprop(res, "media");
+    if (media instanceof String && !((String) media).isEmpty()) {
+      types.add((String) media);
+    }
+    Object alts = Struct.getprop(res, "alternatives");
+    if (alts instanceof List) {
+      for (Object alt : (List<?>) alts) {
+        Object m = Struct.getprop(alt, "media");
+        if (m instanceof String && !((String) m).isEmpty()) {
+          types.add((String) m);
+        }
+      }
+    }
+    return types;
+  }
+
+  // The declared type a call names with ctrl.accept, in its declared spelling.
+  static String chosenMedia(Object point, String accept) {
+    String want = accept.trim().toLowerCase(java.util.Locale.ROOT);
+    for (String media : declaredMedia(point)) {
+      if (want.equals(media.toLowerCase(java.util.Locale.ROOT))) {
+        return media;
+      }
+    }
+    return null;
+  }
+
   static String acceptOf(Object point) {
     Object res = Struct.getprop(point, "response");
     Object media = Struct.getprop(res, "media");
@@ -66,7 +97,7 @@ public final class Media {
       return body;
     }
     if (Struct.isnode(body) || isJsonRequest(point)) {
-      return Struct.jsonify(body);
+      return Struct.jsonify(body, Map.of("indent", 0));
     }
     return body;
   }
@@ -102,16 +133,39 @@ public final class Media {
   // Bytes, an InputStream or a String, sent as they are. An InputStream can be
   // read once, so it is read here, before the first attempt, and a retry sends
   // the same bytes again.
-  static Object rawBody(Map<String, Object> reqdata) {
-    Object body = reqdata == null ? null : reqdata.get(RAW_BODY);
-    if (body instanceof InputStream) {
-      try {
-        return ((InputStream) body).readAllBytes();
-      }
-      catch (IOException e) {
-        throw new UncheckedIOException(e);
+  // A caller's bare InputStream is read once, so it is read here, before the
+  // first attempt, within maxBuffer, and a retry sends the same bytes again.
+  // Past the bound the read stops and the call fails before any request.
+  static Object rawBody(JAVAPACKAGE.core.Context ctx, Object body) {
+    if (!(body instanceof InputStream)) {
+      return body;
+    }
+    long max = maxBuffer(ctx);
+    InputStream in = (InputStream) body;
+    java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+    byte[] buf = new byte[8192];
+    try {
+      for (int n = in.read(buf); 0 <= n; n = in.read(buf)) {
+        if (max < (long) out.size() + n) {
+          in.close();
+          throw ctx.makeError("binary_too_large", "A stream given as the body is read into "
+              + "memory before it is sent, and this one is longer than "
+              + Option.path("limit.buffer") + " (" + max + " bytes): send it as "
+              + "client.binary.stream(...), which the binary feature streams.");
+        }
+        out.write(buf, 0, n);
       }
     }
-    return body;
+    catch (IOException e) {
+      throw new UncheckedIOException(e);
+    }
+    return out.toByteArray();
   }
+
+  static long maxBuffer(JAVAPACKAGE.core.Context ctx) {
+    long fallback = Transfer.numericOption(
+        Option.walk(JAVAPACKAGE.core.Schema.optspec(), Option.path("limit.buffer")), 16777216L);
+    return Transfer.numericOption(Option.option(ctx, Option.OPTION.get("limit.buffer")), fallback);
+  }
+
 }

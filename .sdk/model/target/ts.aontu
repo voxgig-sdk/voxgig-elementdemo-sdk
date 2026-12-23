@@ -10,8 +10,11 @@ main: kit: target: ts: {
 
   # Applicability (docs/design/feature-tags.md). A vendored sekreto port
   # lives in this target's feature container, so a feature that resolves
-  # secrets through sekreto can apply here.
-  provides: { sekreto: true, schema: true }
+  # secrets through sekreto can apply here; `sign`: it carries the hmac signer.
+  codec: tier: 'resumable'
+
+  provides: { sekreto: true, schema: true, binary: true, sign: true, option: 5 }
+  sign: digest: ['sha256', 'sha512']
 
   # Files earlier toolchains generated that this target has RETIRED
   # (vendor-tag rollout): the hand-written runner and the omni compat
@@ -49,3 +52,6 @@ main: kit: target: ts: publish: {
     vault: { recipe: 'npm', alias: 'npm' }
   }
 }
+
+
+main: kit: target: ts: make: unix: ['publish']

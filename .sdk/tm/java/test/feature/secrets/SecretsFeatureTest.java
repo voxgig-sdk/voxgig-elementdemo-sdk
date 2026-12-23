@@ -2,8 +2,8 @@
 // the java port of tm/ts/test/feature/secrets/Secrets.test.ts and
 // tm/go/test/feature/secrets/secrets_feature_test.go.
 //
-// The contract under test: the `apikey` OPTION keeps its exact old meaning
-// and always wins, because SecretsFeature places it FIRST in the provider
+// The contract under test: the scheme's credential OPTION keeps its exact old
+// meaning and always wins, because SecretsFeature places it FIRST in the provider
 // chain (a `memory` store named `options`) - explicit-beats-lookup falls
 // out of sekreto's first-hit rule rather than from special-case logic.
 // With the feature inactive nothing changes at all. With it active and the
@@ -41,6 +41,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
 import java.lang.reflect.Method;
+import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Base64;
@@ -65,35 +66,125 @@ import JAVAPACKAGE.core.SdkEntity;
 import JAVAPACKAGE.feature.SecretsFeature;
 import JAVAPACKAGE.feature.secrets.plugin.Definition;
 import JAVAPACKAGE.feature.secrets.sekreto.Provider;
+import JAVAPACKAGE.sdktest.RunnerSupport;
 
 @SuppressWarnings({"unchecked"})
 public class SecretsFeatureTest {
 
   static final String BASE = "http://secrets.test/api";
 
-  // The header the credential travels in: the DEFAULT client's auth.name,
-  // lower-cased as prepareAuth sends it. Read from a default client because
-  // a test's `auth: null` leaves no name to read.
-  static final String CREDHEADER = credheader();
+  // The scheme these clients use, the option it reads its credential from, and
+  // the name a store finds it under.
+  static final Map<String, Object> SCHEME = scheme();
 
-  static String credheader() {
-    Object auth = ElementdemoSDK.testSDK(null, null).optionsMap().get("auth");
+  static Map<String, Object> scheme() {
+    Map<String, Object> pinned = RunnerSupport.keyed(new LinkedHashMap<>());
+    return null == pinned ? null : RunnerSupport.schemeOf(pinned);
+  }
+
+  static final String CREDID = credid();
+
+  static String credid() {
+    List<String> ids = RunnerSupport.slotIds(SCHEME);
+    return ids.isEmpty() ? "apikey" : ids.get(0);
+  }
+
+  static final String CREDENV = String.join("_", CREDID.split("\\.", -1))
+      .toUpperCase(java.util.Locale.ROOT);
+
+  // The credential at its option, for the scheme these clients use.
+  static Map<String, Object> cred(Object... values) {
+    return RunnerSupport.schemeCredential(SCHEME, values);
+  }
+
+  static Object credOption(ElementdemoSDK client) {
+    return RunnerSupport.walk(client.options(), RunnerSupport.pathOf(CREDID));
+  }
+
+  // Options holding each map's keys, a later map's winning.
+  @SafeVarargs
+  static Map<String, Object> with(Map<String, Object>... maps) {
+    Map<String, Object> out = new LinkedHashMap<>();
+    for (Map<String, Object> m : maps) {
+      out.putAll(m);
+    }
+    return out;
+  }
+
+  static ElementdemoSDK keyedTest(Map<String, Object> opts) {
+    return ElementdemoSDK.testSDK(null, keyed(RunnerSupport.atPath(opts)));
+  }
+
+  // Where the credential travels, as the scheme places it, and under the
+  // DEFAULT client's auth.name, a header's lower-cased. Read from a default
+  // client because a test's auth switched off leaves no name to read.
+  static final String CREDIN = credin();
+
+  static String credin() {
+    Object auth = null == SCHEME ? null : SCHEME.get("auth");
+    Object in = auth instanceof Map ? ((Map<String, Object>) auth).get("in") : null;
+    return in instanceof String && !"".equals(in) ? (String) in : "header";
+  }
+
+  static final String CREDNAME = credname();
+
+  static String credname() {
+    Object auth = RunnerSupport.atHome(keyedTest(null).options()).get("auth");
     Object name = auth instanceof Map ? ((Map<String, Object>) auth).get("name") : null;
-    return name instanceof String && !"".equals(name)
-        ? ((String) name).toLowerCase(java.util.Locale.ROOT) : "authorization";
+    return !(name instanceof String) || "".equals(name) ? "authorization"
+        : "header".equals(CREDIN) ? ((String) name).toLowerCase(java.util.Locale.ROOT)
+        : (String) name;
+  }
+
+  // The credential a request carries where the scheme places it. A request
+  // carrying it more than once reads as every copy, joined, so one still
+  // holding the refused credential fails.
+  static String placed(String url, Map<String, Object> headers) {
+    List<String> found = new ArrayList<>();
+    if ("query".equals(CREDIN)) {
+      int at = null == url ? -1 : url.indexOf('?');
+      for (String pair : at < 0 ? new String[0] : url.substring(at + 1).split("&", -1)) {
+        String[] kv = pair.split("=", 2);
+        if (CREDNAME.equals(URLDecoder.decode(kv[0], StandardCharsets.UTF_8))) {
+          found.add(URLDecoder.decode(1 < kv.length ? kv[1] : "", StandardCharsets.UTF_8));
+        }
+      }
+    }
+    else if ("cookie".equals(CREDIN)) {
+      Object cookie = null == headers ? null : headers.get("cookie");
+      for (String piece : String.valueOf(null == cookie ? "" : cookie).split(";")) {
+        String[] kv = piece.trim().split("=", 2);
+        if (CREDNAME.equals(kv[0])) {
+          found.add(1 < kv.length ? kv[1] : "");
+        }
+      }
+    }
+    else if (null != headers && headers.containsKey(CREDNAME)) {
+      Object v = headers.get(CREDNAME);
+      found.add(v instanceof String ? (String) v : "");
+    }
+    return found.isEmpty() ? null : String.join(", ", found);
+  }
+
+  static String credentialOf(Map<String, Object> fetchdef) {
+    Object url = fetchdef.get("url");
+    Object headers = fetchdef.get("headers");
+    return placed(url instanceof String ? (String) url : null,
+        headers instanceof Map ? (Map<String, Object>) headers : null);
   }
 
   // The form prepareAuth writes, from the DEFAULT client's auth: under Basic
   // the token is the key half of the encoded pair, and a prefix is
-  // space-joined.
+  // space-joined. The query and the cookie take the key as it is.
   static final Map<String, Object> CREDFORM = credform();
 
   static Map<String, Object> credform() {
-    Object auth = ElementdemoSDK.testSDK(null, null).optionsMap().get("auth");
+    Object auth = "header".equals(CREDIN)
+        ? RunnerSupport.atHome(keyedTest(null).options()).get("auth") : null;
     Map<String, Object> am = auth instanceof Map ? (Map<String, Object>) auth : Map.of();
     Object prefix = am.get("prefix");
     return Map.of("prefix", prefix instanceof String ? prefix : "",
-        "basic", Boolean.TRUE.equals(am.get("basic")));
+        "basic", "header".equals(CREDIN) && null != SCHEME && "basic".equals(SCHEME.get("kind")));
   }
 
   // ------------------------------------------------------------------
@@ -108,14 +199,19 @@ public class SecretsFeatureTest {
     final String values;
     final String body;
     final Object redirect;
+    final Object ctype;
+    final Object authz;
 
-    Call(String url, String auth, boolean has, String values, String body, Object redirect) {
+    Call(String url, String auth, boolean has, String values, String body, Object redirect,
+        Object ctype, Object authz) {
       this.url = url;
       this.auth = auth;
       this.has = has;
       this.values = values;
       this.body = body;
       this.redirect = redirect;
+      this.ctype = ctype;
+      this.authz = authz;
     }
   }
 
@@ -127,34 +223,42 @@ public class SecretsFeatureTest {
     String respfield = "access_token";
     int issued = 0;
     int apicalls = 0;
+    // expires_in on each token, when set; past `tokenok` purchases the token
+    // endpoint answers 500.
+    Integer expires = null;
+    Integer tokenok = null;
 
     @Override
     public synchronized Object apply(String url, Map<String, Object> fetchdef) {
-      String auth = "";
-      boolean has = false;
       List<String> values = new ArrayList<>();
       Object headers = fetchdef == null ? null : fetchdef.get("headers");
+      Object ctype = null;
+      Object authz = null;
       if (headers instanceof Map) {
         Map<String, Object> hm = (Map<String, Object>) headers;
-        if (hm.containsKey(CREDHEADER)) {
-          has = true;
-          Object v = hm.get(CREDHEADER);
-          auth = v instanceof String ? (String) v : "";
-        }
+        ctype = hm.get("content-type");
+        authz = hm.get("authorization");
         for (Object v : hm.values()) {
           values.add(String.valueOf(v));
         }
       }
+      String auth = placed(url, headers instanceof Map ? (Map<String, Object>) headers : null);
       Object bodyRaw = fetchdef == null ? null : fetchdef.get("body");
-      calls.add(new Call(url, auth, has, String.join("\n", values),
+      calls.add(new Call(url, null == auth ? "" : auth, null != auth, String.join("\n", values),
           bodyRaw instanceof String ? (String) bodyRaw : "",
-          fetchdef == null ? null : fetchdef.get("redirect")));
+          fetchdef == null ? null : fetchdef.get("redirect"), ctype, authz));
 
       if (url.endsWith("/" + tokenpath)) {
+        if (tokenok != null && tokenok <= issued) {
+          return response(500, new LinkedHashMap<>());
+        }
         String token = tokens.get(Math.min(issued, tokens.size() - 1));
         issued++;
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put(respfield, token);
+        if (expires != null) {
+          payload.put("expires_in", expires);
+        }
         return response(200, payload);
       }
 
@@ -229,7 +333,7 @@ public class SecretsFeatureTest {
 
   static void credentialIs(String header, String token, String secret) {
     assertEquals(credential(token, secret), header,
-        "expected the " + CREDHEADER + " header to carry " + token);
+        "expected the " + CREDIN + " " + CREDNAME + " to carry " + token);
   }
 
   static Map<String, Object> map(Object... kv) {
@@ -249,7 +353,7 @@ public class SecretsFeatureTest {
   static ElementdemoSDK liveClient(Wire wire, Map<String, Object> extra) {
     Map<String, Object> opts = map(
         "base", BASE,
-        "allow", map("op", "direct,graphql,load,list"),
+        "allow", map("op", List.of("direct", "graphql", "load", "list")),
         "system", map("fetch", wire));
     if (extra != null) {
       opts.putAll(extra);
@@ -270,13 +374,14 @@ public class SecretsFeatureTest {
   // (The go donor's withSecrets, same guard, same reason.)
   static ElementdemoSDK withSecrets(Map<String, Object> opts,
       java.util.function.Function<Map<String, Object>, ElementdemoSDK> build) {
-    ElementdemoSDK client = build.apply(opts);
+    Map<String, Object> pinned = keyed(RunnerSupport.atPath(opts));
+    ElementdemoSDK client = build.apply(pinned);
     if (featureOf(client) != null) {
       return client;
     }
-    Map<String, Object> adopted = new LinkedHashMap<>(opts);
+    Map<String, Object> adopted = new LinkedHashMap<>(pinned);
     adopted.put("extend", List.of(new SecretsFeature()));
-    return build.apply(adopted);
+    return RunnerSupport.extendedClient(adopted, build);
   }
 
   // The secrets feature options: active, with the given provider chain.
@@ -400,7 +505,7 @@ public class SecretsFeatureTest {
   }
 
   static Provider workingProvider(String value) {
-    return new TestProvider((name) -> "apikey".equals(name) ? value : null);
+    return new TestProvider((name) -> CREDID.equals(name) ? value : null);
   }
 
   static Map<String, Object> memoryStore(String name, String key, String value) {
@@ -415,48 +520,60 @@ public class SecretsFeatureTest {
     if (test.getTestMethod().map(m -> m.getName().startsWith("authOff_")).orElse(false)) {
       return;
     }
-    Map<String, Object> options = Helpers.toMapAny(Config.sharedConfig().get("options"));
+    Map<String, Object> options =
+        RunnerSupport.atHome(Helpers.toMapAny(Config.sharedConfig().get("options")));
     Assumptions.assumeTrue(null != options && options.containsKey("auth"),
         "this SDK's config declares no auth, so it places no credential");
+    Assumptions.assumeTrue(null != RunnerSupport.keyed(null), RunnerSupport.UNKEYED);
+  }
+
+  // Where the API's scheme signs, each client is pinned to one placing a key.
+  static Map<String, Object> keyed(Map<String, Object> opts) {
+    Map<String, Object> pinned = RunnerSupport.keyed(opts);
+    return null == pinned ? opts : pinned;
+  }
+
+  // Where a scheme places its credential.
+  static String placement(Map<String, Object> scheme) {
+    Object auth = null == scheme ? null : scheme.get("auth");
+    Object in = auth instanceof Map ? ((Map<String, Object>) auth).get("in") : null;
+    return in instanceof String && !"".equals(in) ? (String) in : "header";
   }
 
   // ------------------------------------------------------------------
   // The feature-inactive baseline: bit-identical behaviour.
 
   @Test
-  public void inactive_apikeyOptionBehavesExactlyAsBefore() {
-    ElementdemoSDK client = ElementdemoSDK.testSDK(null, map(
-        "apikey", "OPTKEY01",
-        "feature", map("secrets", map("active", false))));
+  public void inactive_theCredentialOptionBehavesExactlyAsBefore() {
+    ElementdemoSDK client = keyedTest(with(cred("OPTKEY01"),
+        map("feature", map("secrets", map("active", false)))));
 
     Map<String, Object> fetchdef = client.prepare(map("path", "/"));
-    Map<String, Object> headers = (Map<String, Object>) fetchdef.get("headers");
-    credentialIs((String) headers.get(CREDHEADER), "OPTKEY01");
+    credentialIs(credentialOf(fetchdef), "OPTKEY01");
 
     assertNull(featureOf(client),
         "the feature is switched off: it must not be installed");
   }
 
   @Test
-  public void inactive_noApikeyMeansNoCredentialHeader() {
-    ElementdemoSDK client = ElementdemoSDK.testSDK(null, map(
+  public void inactive_noCredentialOptionMeansNoCredentialHeader() {
+    ElementdemoSDK client = keyedTest(map(
         "feature", map("secrets", map("active", false))));
 
     Map<String, Object> fetchdef = client.prepare(map("path", "/"));
-    Map<String, Object> headers = (Map<String, Object>) fetchdef.get("headers");
-    assertFalse(headers.containsKey(CREDHEADER),
-        "unexpected " + CREDHEADER + " header: " + headers.get(CREDHEADER));
+    String found = credentialOf(fetchdef);
+    assertNull(found, "unexpected " + CREDIN + " " + CREDNAME + ": " + found);
   }
 
   // ------------------------------------------------------------------
   // Active: the provider chain, driven through real entity operations.
 
   @Test
-  public void active_apikeyOptionStillWinsOverTheChain() {
+  public void active_theCredentialOptionStillWinsOverTheChain() {
     Wire wire = new Wire();
     Map<String, Object> opts = secretsOpts(
-        List.of(memoryStore("envlike", "APIKEY", "CHAINKEY01")));
-    opts.put("apikey", "OPTKEY01");
+        List.of(memoryStore("envlike", CREDENV, "CHAINKEY01")));
+    opts.putAll(cred("OPTKEY01"));
     ElementdemoSDK client = liveClient(wire, opts);
 
     driveEntityOp(client, wire);
@@ -465,19 +582,19 @@ public class SecretsFeatureTest {
     // The explicit option is a real store, not a special case: a directed
     // read names it like any other.
     assertEquals("OPTKEY01",
-        requireFeature(client).sekreto().getfrom("options", "apikey"),
-        "the explicit apikey must be a real `options` store in the chain");
+        requireFeature(client).sekreto().getfrom("options", CREDID),
+        "the explicit credential must be a real `options` store in the chain");
   }
 
   @Test
-  public void active_omittedApikeyDefersToTheChainAtTheTransportSeam() {
+  public void active_anOmittedCredentialDefersToTheChainAtTheTransportSeam() {
     Wire wire = new Wire();
     ElementdemoSDK client = liveClient(wire, secretsOpts(
-        List.of(memoryStore("envlike", "APIKEY", "CHAINKEY02"))));
+        List.of(memoryStore("envlike", CREDENV, "CHAINKEY02"))));
 
     // Before any op, nothing has been resolved.
-    assertEquals("", client.optionsMap().get("apikey"),
-        "the apikey resolved before any operation");
+    assertEquals("", credOption(client),
+        "the credential resolved before any operation");
 
     driveEntityOp(client, wire);
 
@@ -488,15 +605,15 @@ public class SecretsFeatureTest {
     // concurrent operation), so the state assertion reads the feature.
     credentialIs(wire.api().get(0).auth, "CHAINKEY02");
     assertEquals("CHAINKEY02", requireFeature(client).credential());
-    assertEquals("", client.optionsMap().get("apikey"),
+    assertEquals("", credOption(client),
         "the shared options map must stay unwritten");
   }
 
   @Test
   public void active_aResolvedKeyIsPlacedAsPrepareAuthPlacesItTheSecretKept() {
     Wire wire = new Wire();
-    Map<String, Object> opts = secretsOpts(List.of(memoryStore("envlike", "APIKEY", "ENVKEY04")));
-    opts.put("secret", "PASS01");
+    Map<String, Object> opts = secretsOpts(List.of(memoryStore("envlike", CREDENV, "ENVKEY04")));
+    opts.putAll(cred(null, "PASS01"));
     ElementdemoSDK client = liveClient(wire, opts);
 
     driveEntityOp(client, wire);
@@ -507,13 +624,13 @@ public class SecretsFeatureTest {
   public void active_customProviderObjectsAreAcceptedVerbatim() {
     Wire wire = new Wire();
     TestProvider provider = new TestProvider(
-        (name) -> "apikey".equals(name) ? "CUSTOM01" : null);
+        (name) -> CREDID.equals(name) ? "CUSTOM01" : null);
     ElementdemoSDK client = liveClient(wire, secretsOpts(List.of(provider)));
 
     driveEntityOp(client, wire);
     credentialIs(wire.api().get(0).auth, "CUSTOM01");
-    assertTrue(0 < provider.asked.size() && "apikey".equals(provider.asked.get(0)),
-        "the custom provider was asked " + provider.asked + ", want [apikey ...]");
+    assertTrue(0 < provider.asked.size() && CREDID.equals(provider.asked.get(0)),
+        "the custom provider was asked " + provider.asked + ", want [" + CREDID + " ...]");
   }
 
   @Test
@@ -887,34 +1004,28 @@ public class SecretsFeatureTest {
         "a hit must be cached under the default cache: true");
   }
 
-  // `auth: null` - the documented way to disable auth outright, which
-  // prepareAuth honours before it ever reads the apikey.
-  //
-  // This needs an explicit guard because struct nearly removed it in
-  // silence: with a stored null read as "no value", the optspec default
-  // fires and the suppression becomes "use default auth" - transmitting a
-  // credential the caller explicitly asked not to send. makeOptions
-  // captures suppliedness BEFORE validate and restores the null after it.
+  // auth.active false - the documented way to disable auth outright, which
+  // prepareAuth honours before it ever reads the credential.
   @Test
-  public void active_authNullSuppressesTheCredentialChainOrNoChain() {
+  public void active_authSwitchedOffSuppressesTheCredentialChainOrNoChain() {
     Wire wire = new Wire();
     Map<String, Object> opts = secretsOpts(
-        List.of(memoryStore("envlike", "APIKEY", "CHAINKEY03")));
-    opts.put("apikey", "OPTKEY01");
-    opts.put("auth", null);
+        List.of(memoryStore("envlike", CREDENV, "CHAINKEY03")));
+    opts.putAll(cred("OPTKEY01"));
+    opts.put("auth", map("active", false));
     ElementdemoSDK client = liveClient(wire, opts);
 
     client.direct(map("path", "/thing"));
 
+    // Nothing on the wire, even though the chain would have resolved.
     Call call = wire.api().get(0);
     assertFalse(call.has,
-        "auth null must suppress the credential, got header \"" + call.auth + "\"");
+        "auth switched off must suppress the credential, got header \"" + call.auth + "\"");
 
-    // The suppression survives option validation rather than being
-    // replaced by the optspec's default auth map.
-    Map<String, Object> optsmap = client.optionsMap();
-    assertTrue(optsmap.containsKey("auth"), "options.auth must stay PRESENT");
-    assertNull(optsmap.get("auth"), "options.auth must stay a present NULL");
+    // The switch survives option validation.
+    assertEquals(Boolean.FALSE,
+        RunnerSupport.walk(client.options(), RunnerSupport.pathOf("auth.active")),
+        "auth.active must stay false");
   }
 
   @Test
@@ -983,7 +1094,7 @@ public class SecretsFeatureTest {
     // never contacted - the kind has to be declarable, not reachable.
     Wire wire = new Wire();
     ElementdemoSDK client = liveClient(wire, secretsOpts(List.of(
-        map("kind", "memory", "values", map("APIKEY", "VOCAB01")),
+        map("kind", "memory", "values", map(CREDENV, "VOCAB01")),
         map("kind", "hashicorp", "addr", "https://vault.test", "token", "x"))));
 
     Map<String, Object> res = client.direct(map("path", "/thing"));
@@ -1043,7 +1154,7 @@ public class SecretsFeatureTest {
     Wire wire = new Wire();
     wire.apistatus = new ArrayList<>(List.of(401, 200));
     Map<String, Object> opts = exchangeOpts();
-    opts.put("secret", "PASS01");
+    opts.putAll(cred(null, "PASS01"));
     ElementdemoSDK client = liveClient(wire, opts);
 
     client.direct(map("path", "/thing"));
@@ -1051,6 +1162,116 @@ public class SecretsFeatureTest {
     assertEquals(2, wire.api().size(), "expected the request to be retried exactly once");
     credentialIs(wire.api().get(0).auth, "ACCESS01", "PASS01");
     credentialIs(wire.api().get(1).auth, "ACCESS02", "PASS01");
+  }
+
+  // Whichever scheme the client chose, the re-placed token is what
+  // prepareAuth places with it as the credential.
+  @Test
+  public void exchange_aTokenBoughtOnARefusalIsRePlacedAsPrepareAuthPlacesItForTheSameOptions() {
+    Object listed = Config.sharedConfig().get("schemes");
+    List<Map<String, Object>> schemes = new ArrayList<>();
+    if (listed instanceof List) {
+      for (Object one : (List<Object>) listed) {
+        if (one instanceof Map) {
+          schemes.add((Map<String, Object>) one);
+        }
+      }
+    }
+    List<Map<String, Object>> auths = new ArrayList<>();
+    auths.add(map());
+    for (Map<String, Object> s : schemes) {
+      if (s.get("name") instanceof String && !"".equals(s.get("name")) && !s.equals(SCHEME)
+          && List.of("apikey", "bearer", "basic").contains(s.get("kind"))
+          && placement(s).equals(placement(schemes.get(0)))) {
+        auths.add(map("scheme", s.get("name")));
+      }
+    }
+    for (Map<String, Object> auth : auths) {
+      Map<String, Object> chosen = SCHEME;
+      for (Map<String, Object> s : schemes) {
+        if (null != auth.get("scheme") && auth.get("scheme").equals(s.get("name"))) {
+          chosen = s;
+        }
+      }
+      Wire wire = new Wire();
+      wire.apistatus = new ArrayList<>(List.of(401, 200));
+      Map<String, Object> opts = exchangeOpts();
+      opts.putAll(RunnerSupport.schemeCredential(chosen, null, "PASS01"));
+      opts.put("auth", auth);
+      liveClient(wire, opts).direct(map("path", "/thing"));
+
+      Map<String, Object> fetchdef = keyedTest(with(
+          RunnerSupport.schemeCredential(chosen, "ACCESS02", "PASS01"), map("auth", auth)))
+          .prepare(map("path", "/"));
+
+      assertEquals(2, wire.api().size(), "expected the request to be retried");
+      assertEquals(credentialOf(fetchdef), wire.api().get(1).auth,
+          "auth " + auth + ": the re-placed token differs from prepareAuth's");
+    }
+    System.out.println("secrets: re-placed " + auths.size() + " bought token(s) in the " + CREDIN
+        + " as prepareAuth places one");
+  }
+
+  // The refresh grant renews a token past its expires_in before it is sent,
+  // as the client grant does, and keeps one still in its life.
+  @Test
+  public void exchange_aTokenPastItsExpiresInIsRenewedBeforeItIsSent() throws Exception {
+    Wire wire = new Wire();
+    wire.expires = 3600;
+    ElementdemoSDK client = liveClient(wire, exchangeOpts());
+    client.direct(map("path", "/one"));
+    client.direct(map("path", "/two"));
+    assertEquals(1, wire.token().size(), "a token still in its life was rebought");
+
+    wire = new Wire();
+    wire.expires = 1;
+    client = liveClient(wire, exchangeOpts());
+    client.direct(map("path", "/one"));
+    int before = wire.token().size();
+    Thread.sleep(1100);
+    client.direct(map("path", "/two"));
+    int renewed = wire.token().size() - before;
+    assertTrue(renewed > 0, "an expired token went out instead of a new one");
+    for (Call call : wire.token()) {
+      assertTrue(call.body.contains("REFRESH01"), "the renewal sends the refresh token: " + call.body);
+    }
+    assertEquals(2, wire.api().size(), "the renewal waited for a refusal");
+    credentialIs(wire.api().get(1).auth, "ACCESS0" + wire.token().size());
+    System.out.println("secrets: refresh grant renewed " + renewed + " token(s) on expiry");
+  }
+
+  // exchange.url is the token endpoint and path is not read, and a client
+  // cannot be built with a url that is not absolute http(s).
+  @Test
+  public void exchange_theUrlIsTheTokenEndpointAndOneNotAbsoluteHttpIsRefused() {
+    String url = "https://auth.example.com/auth/token";
+    Wire wire = new Wire();
+    ElementdemoSDK client = liveClient(wire, exchangeOpts("url", url, "path", "not/here"));
+    client.direct(map("path", "/thing"));
+
+    assertEquals(1, wire.token().size(), "expected one purchase");
+    assertEquals(url, wire.token().get(0).url, "the purchase did not go to exchange.url");
+    assertEquals(1, wire.api().size(), "expected one API call");
+    assertTrue(wire.api().get(0).url.startsWith(BASE + "/"),
+        "the API left the base: " + wire.api().get(0).url);
+    credentialIs(wire.api().get(0).auth, "ACCESS01");
+
+    int refused = 0;
+    for (String bad : List.of("auth/token", "/auth/token", "ftp://auth.example.com/token",
+        "https://", "auth.example.com/token", "http://?x")) {
+      String message = "";
+      try {
+        liveClient(new Wire(), exchangeOpts("url", bad));
+      }
+      catch (RuntimeException err) {
+        message = String.valueOf(err.getMessage());
+      }
+      assertTrue(message.contains("feature.secrets") && message.contains("url:" + bad),
+          "exchange.url " + bad + " was not refused at construction: " + message);
+      refused++;
+    }
+    System.out.println("secrets: exchange.url bought " + wire.token().size()
+        + " token(s) at its endpoint, and construction refused " + refused + " url(s)");
   }
 
   @Test
@@ -1070,7 +1291,9 @@ public class SecretsFeatureTest {
   @Test
   public void exchange_anExplicitRefreshWinsOverTheChain() {
     Wire wire = new Wire();
-    ElementdemoSDK client = liveClient(wire, exchangeOpts("refresh", "EXPLICIT01"));
+    Map<String, Object> opts = exchangeOpts();
+    opts.put("refresh", "EXPLICIT01");
+    ElementdemoSDK client = liveClient(wire, opts);
 
     client.direct(map("path", "/thing"));
 
@@ -1097,11 +1320,11 @@ public class SecretsFeatureTest {
   }
 
   @Test
-  public void exchange_authNullSuppressesTheCredentialRefusalOrNot() {
+  public void exchange_authSwitchedOffSuppressesTheCredentialRefusalOrNot() {
     Wire wire = new Wire();
     wire.apistatus = new ArrayList<>(List.of(401));
     Map<String, Object> opts = exchangeOpts();
-    opts.put("auth", null);
+    opts.put("auth", map("active", false));
     ElementdemoSDK client = liveClient(wire, opts);
 
     client.direct(map("path", "/thing"));
@@ -1116,7 +1339,7 @@ public class SecretsFeatureTest {
     // request body even here. Stopping the retry does not unsend it, and
     // only the token endpoint can see this.
     assertEquals(0, wire.token().size(),
-        "auth null suppressed the credential but the refresh token was still"
+        "auth off suppressed the credential but the refresh token was still"
         + " POSTed to the exchange endpoint");
   }
 
@@ -1208,13 +1431,14 @@ public class SecretsFeatureTest {
   }
 
   private static ElementdemoSDK redirectClient(Origins o, Map<String, Object> exchange) {
-    Map<String, Object> x = map("active", true, "refresh", "REFRESH01");
+    Map<String, Object> x = map("active", true);
     if (exchange != null) {
       x.putAll(exchange);
     }
     Map<String, Object> opts = map(
         "base", o.base,
-        "allow", map("op", "direct,graphql,load,list"),
+        "refresh", "REFRESH01",
+        "allow", map("op", List.of("direct", "graphql", "load", "list")),
         "feature", map("secrets", map(
             "active", true,
             "name", "refresh_token",
@@ -1331,24 +1555,214 @@ public class SecretsFeatureTest {
   }
 
   // ------------------------------------------------------------------
-  // Off by the config where it declares no auth, else by `auth: null`:
-  // either way the feature places no credential, buys no token and retries
-  // nothing.
+  // The client-credentials grant: a form body, the client's own Basic
+  // credentials, and the token renewed on a refusal or once its life is
+  // spent.
+
+  static final String CLIENTID = "CLIENT01";
+  // Each half is form-encoded before the pair is joined: the colon, the
+  // slash and the space must not reach the Basic value as they are.
+  static final String CLIENTSECRET = "S3CR:ET/01 x";
+  static final String GRANT = "grant_type=client_credentials";
+
+  static String basic(String pair) {
+    return Base64.getEncoder().encodeToString(pair.getBytes(StandardCharsets.UTF_8));
+  }
+
+  static Map<String, Object> grantOpts(Object... extra) {
+    Map<String, Object> x = map("active", true, "grant", "client_credentials");
+    for (int i = 0; i + 1 < extra.length; i += 2) {
+      x.put((String) extra[i], extra[i + 1]);
+    }
+    // A provider object, so the options the caller set do not carry the pair.
+    Provider vault = new TestProvider((name) ->
+        "client.id".equals(name) ? CLIENTID : "client.secret".equals(name) ? CLIENTSECRET : null);
+    return secretsOpts(List.of(vault), "exchange", x);
+  }
+
+  @Test
+  public void exchange_theClientCredentialsGrant() throws Exception {
+    String pair = basic("CLIENT01:S3CR%3AET%2F01+x");
+    int[] seen = {0, 0, 0, 0, 0};
+
+    // Every purchase was the grant: this form body, and the client's own
+    // Basic credentials.
+    BiFunction<Wire, String[], Void> granted = (wire, want) -> {
+      for (Call call : wire.token()) {
+        assertEquals("application/x-www-form-urlencoded", call.ctype);
+        assertEquals("Basic " + want[1], call.authz);
+        assertEquals(want[0], call.body);
+        assertEquals("manual", call.redirect);
+      }
+      seen[0] += wire.token().size();
+      return null;
+    };
+
+    // The grant posts a form body with Basic client authentication, and
+    // the request carries the token.
+    Wire wire = new Wire();
+    liveClient(wire, with(grantOpts(), map("client", map("scope", "payments:read accounts"))))
+        .direct(map("path", "/thing"));
+    assertEquals(1, wire.token().size());
+    granted.apply(wire, new String[] {GRANT + "&scope=payments%3Aread+accounts", pair});
+    assertEquals(1, wire.api().size());
+    credentialIs(wire.api().get(0).auth, "ACCESS01");
+
+    // Without a scope the body is the grant alone, and a token with a life
+    // serves the next request.
+    wire = new Wire();
+    wire.expires = 3600;
+    ElementdemoSDK client = liveClient(wire, grantOpts());
+    client.direct(map("path", "/one"));
+    client.direct(map("path", "/two"));
+    assertEquals(1, wire.token().size(), "a token still in its life was rebought");
+    granted.apply(wire, new String[] {GRANT, pair});
+    credentialIs(wire.api().get(1).auth, "ACCESS01");
+
+    // An explicit client id and secret win over the chain.
+    wire = new Wire();
+    client = liveClient(wire, with(grantOpts(),
+        map("client", map("id", "EXPLICITID01", "secret", "EXPLICITSECRET01"))));
+    client.direct(map("path", "/thing"));
+    granted.apply(wire, new String[] {GRANT, basic("EXPLICITID01:EXPLICITSECRET01")});
+    assertEquals("EXPLICITID01", requireFeature(client).sekreto().getfrom("options", "client.id"));
+
+    // A 401 buys another token with the grant and retries the request.
+    wire = new Wire();
+    wire.apistatus = new ArrayList<>(List.of(401, 200));
+    Map<String, Object> res = liveClient(wire, grantOpts()).direct(map("path", "/thing"));
+    assertEquals(2, wire.token().size(), "expected a second purchase");
+    granted.apply(wire, new String[] {GRANT, pair});
+    assertEquals(2, wire.api().size(), "expected the request to be retried");
+    credentialIs(wire.api().get(1).auth, "ACCESS02");
+    assertTrue(Boolean.TRUE.equals(res.get("ok")), "the caller sees the successful retry");
+    seen[1]++;
+
+    // A token past its expires_in is renewed before it is sent.
+    wire = new Wire();
+    wire.expires = 1;
+    client = liveClient(wire, grantOpts());
+    client.direct(map("path", "/one"));
+    int before = wire.token().size();
+    Thread.sleep(1100);
+    client.direct(map("path", "/two"));
+    assertTrue(wire.token().size() > before, "an expired token went out instead of a new one");
+    granted.apply(wire, new String[] {GRANT, pair});
+    assertEquals(2, wire.api().size(), "the renewal waited for a refusal");
+    credentialIs(wire.api().get(1).auth, "ACCESS0" + wire.token().size());
+    seen[2]++;
+
+    // No client credentials anywhere is an error, not an unauthenticated call.
+    wire = new Wire();
+    res = liveClient(wire, secretsOpts(List.of(), "exchange",
+        map("active", true, "grant", "client_credentials"))).direct(map("path", "/thing"));
+    assertFalse(Boolean.TRUE.equals(res.get("ok")));
+    assertTrue(errMessage(res).contains(
+        "no client credentials: the provider chain has no 'client.id'"), errMessage(res));
+    assertEquals(0, wire.calls.size(), "a request went out without the client credentials");
+
+    // A GET-only run refuses the purchase before anything is sent. A JVM
+    // cannot set its own environment, so the probe runs in a child JVM.
+    // It gets this JVM's heap ceiling, which a larger test heap raises.
+    String out;
+    if ("TRUE".equals(System.getenv("VOXGIG_GETONLY_GUARD"))) {
+      out = getOnlyGrantProbe();
+    }
+    else {
+      ProcessBuilder pb = new ProcessBuilder(
+          ProcessHandle.current().info().command().orElse("java"),
+          "-Xmx" + Runtime.getRuntime().maxMemory() / 1048576 + "m", "-XX:+UseSerialGC",
+          "-XX:TieredStopAtLevel=1",
+          "-cp", System.getProperty("java.class.path"), SecretsFeatureTest.class.getName());
+      pb.environment().put("VOXGIG_GETONLY_GUARD", "TRUE");
+      pb.redirectError(ProcessBuilder.Redirect.INHERIT);
+      Process proc = pb.start();
+      out = new String(proc.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+      assertEquals(0, proc.waitFor(), out);
+    }
+    assertTrue(out.startsWith("fetch_getonly_block [GET-ONLY GUARD] blocked POST /api/auth/token"),
+        out);
+    seen[3]++;
+
+    // The client credentials stay in the feature: options() and an error
+    // hold none of them. Bought, refused, and the second purchase fails:
+    // the refusal is the answer. Then the first purchase fails.
+    wire = new Wire();
+    wire.apistatus = new ArrayList<>(List.of(401));
+    wire.tokenok = 1;
+    client = liveClient(wire, grantOpts());
+    Map<String, Object> failed = client.direct(map("path", "/thing"));
+    assertEquals(2, wire.token().size());
+    assertFalse(Boolean.TRUE.equals(failed.get("ok")));
+
+    Wire brokenwire = new Wire();
+    brokenwire.tokenok = 0;
+    Map<String, Object> broken = liveClient(brokenwire, grantOpts()).direct(map("path", "/thing"));
+    assertFalse(Boolean.TRUE.equals(broken.get("ok")));
+    assertTrue(errMessage(broken).contains("token exchange failed: 500"), errMessage(broken));
+
+    List<String> surfaces = List.of(
+        String.valueOf(client.options()),
+        String.valueOf(failed),
+        String.valueOf(broken),
+        errMessage(broken),
+        String.valueOf(client.getUtility().clean.apply(client.getRootCtx(),
+            "id " + CLIENTID + ", secret " + CLIENTSECRET + ", basic " + pair)));
+    List<String> leaked = new ArrayList<>();
+    for (String surface : surfaces) {
+      if (surface.contains(CLIENTID) || surface.contains(CLIENTSECRET) || surface.contains(pair)) {
+        leaked.add(surface);
+      }
+    }
+    seen[4] += leaked.size();
+    assertEquals(List.of(), leaked, "a client credential was carried out");
+
+    System.out.println("secrets: client credentials grant bought " + seen[0] + " token(s), renewed "
+        + seen[1] + " on a refusal and " + seen[2] + " on expiry, refused " + seen[3]
+        + " under GET-only, " + seen[4] + " leak(s)");
+  }
+
+  public static void main(String[] args) {
+    System.out.print(getOnlyGrantProbe());
+  }
+
+  // Nothing listens on port 9, so a purchase the guard let through fails
+  // there; and no system.fetch, as a supplied one is the caller's and is
+  // not guarded.
+  static String getOnlyGrantProbe() {
+    Map<String, Object> opts = grantOpts();
+    opts.put("base", "http://127.0.0.1:9/api");
+    opts.put("allow", map("op", List.of("direct")));
+    ElementdemoSDK client = withSecrets(opts, ElementdemoSDK::new);
+    Object err = client.direct(map("path", "/thing")).get("err");
+    if (err instanceof JAVAPACKAGE.core.SdkError) {
+      JAVAPACKAGE.core.SdkError se = (JAVAPACKAGE.core.SdkError) err;
+      return se.code + " " + se.msg + "\n";
+    }
+    return "sent " + err + "\n";
+  }
+
+  // ------------------------------------------------------------------
+  // Off by the config where it declares no auth, else by the auth.active
+  // option: either way the feature places no credential, buys no token and
+  // retries nothing.
 
   @Test
   public void authOff_placesNoCredentialAndBuysNoToken() {
-    Map<String, Object> options = Helpers.toMapAny(Config.sharedConfig().get("options"));
+    Map<String, Object> options =
+        RunnerSupport.atHome(Helpers.toMapAny(Config.sharedConfig().get("options")));
     boolean declared = null != options && options.containsKey("auth");
     List<String> secrets = List.of("OFFKEY01", "OFFKEY02", "OFFREFRESH01", "ACCESS01");
-    java.util.function.Predicate<Call> carries = (call) ->
-        call.has || secrets.stream().anyMatch(call.values::contains);
+    java.util.function.Predicate<Call> carries = (call) -> call.has
+        || secrets.stream().anyMatch((s) -> call.values.contains(s) || call.url.contains(s));
     List<Call> sent = new ArrayList<>();
     int bought = 0;
 
     Object[][] scenarios = {
       {"a key the chain resolves", map(), secretsOpts(List.of(
-          memoryStore("envlike", "APIKEY", "OFFKEY01"))), List.of(200)},
-      {"an explicit apikey", map("apikey", "OFFKEY02"), secretsOpts(List.of()), List.of(200)},
+          memoryStore("envlike", CREDENV, "OFFKEY01"))), List.of(200)},
+      {"an explicit credential", RunnerSupport.credential("OFFKEY02"), secretsOpts(List.of()),
+          List.of(200)},
       {"a refusal", map(), secretsOpts(List.of(
           memoryStore("envlike", "REFRESH_TOKEN", "OFFREFRESH01")),
           "name", "refresh_token", "exchange", map("active", true)), List.of(401)},
@@ -1361,7 +1775,7 @@ public class SecretsFeatureTest {
       Map<String, Object> opts = new LinkedHashMap<>((Map<String, Object>) scenario[1]);
       opts.putAll((Map<String, Object>) scenario[2]);
       if (declared) {
-        opts.put("auth", null);
+        opts.put("auth", map("active", false));
       }
       ElementdemoSDK client = liveClient(wire, opts);
 
@@ -1381,5 +1795,45 @@ public class SecretsFeatureTest {
     System.out.println("secrets: auth off by " + (declared ? "option" : "config") + ": "
         + sent.size() + " request(s), " + sent.stream().filter(carries).count()
         + " credential(s), " + bought + " token(s)");
+  }
+
+  // With the feature active the auth step leaves no mark, since the
+  // credential is placed later, at the transport: a refusal reads as the
+  // server sent it.
+  @Test
+  public void active_aRefusalReadsBare() {
+    java.util.regex.Pattern bare = java.util.regex.Pattern.compile("request: 401: [^:]*$");
+    java.util.function.BiConsumer<Wire, Map<String, Object>> refused = (w, opts) -> {
+      lasterr.set(null);
+      driveEntityOp(liveClient(w, opts), w);
+      RuntimeException err = lasterr.get();
+      assertNotNull(err, "a 401 did not fail the operation");
+      assertTrue(bare.matcher(String.valueOf(err.getMessage())).find(),
+          "expected a bare message, got: " + err.getMessage());
+    };
+    int[] seen = new int[3];
+
+    Wire wire = new Wire();
+    wire.apistatus = new ArrayList<>(List.of(401));
+    refused.accept(wire, secretsOpts(List.of(memoryStore("envlike", CREDENV, "BAREKEY01"))));
+    credentialIs(wire.api().get(0).auth, "BAREKEY01");
+    seen[0]++;
+
+    wire = new Wire();
+    wire.apistatus = new ArrayList<>(List.of(401, 401));
+    refused.accept(wire, exchangeOpts());
+    assertEquals(2, wire.token().size(), "expected the first purchase and one on the refusal");
+    assertEquals(2, wire.api().size(), "expected the request to be retried once");
+    credentialIs(wire.api().get(1).auth, "ACCESS02");
+    seen[1]++;
+
+    wire = new Wire();
+    wire.apistatus = new ArrayList<>(List.of(401));
+    refused.accept(wire, secretsOpts(List.of(memoryStore("empty", "UNUSED", "UNUSED01"))));
+    assertFalse(wire.api().get(0).has, "nothing resolved, yet a credential went out");
+    seen[2]++;
+
+    System.out.println("secrets: 401 bare with a resolved credential: " + seen[0]
+        + ", after a purchase: " + seen[1] + ", with none: " + seen[2]);
   }
 }

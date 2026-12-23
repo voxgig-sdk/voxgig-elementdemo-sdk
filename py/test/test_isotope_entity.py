@@ -35,10 +35,27 @@ class TestIsotopeEntity:
         if "validate" not in (shared_config().get("feature") or {}):
             pytest.skip("feature not present in this SDK: validate")
         client = ElementdemoSDK.test(
-            None, {"feature": {"validate": {"active": True}}})
+            None, runner.at_path({"feature": {"validate": {"active": True}}}))
         with pytest.raises(Exception) as err:
             client.Isotope(None).list({"element_id": 1}, None)
         assert "validate_failed" == getattr(err.value, "code", None)
+
+    def test_should_take_create_route_params(self):
+        client = ElementdemoSDK.test(None, None)
+        dflt = ElementdemoSDK.test(None, runner.at_path({"params": {"element_id": "route101"}}))
+        for ent, data in [(client.Isotope({"element_id": "route101"}), {}), (client.Isotope(None), {"element_id": "route101"}),
+                          (dflt.Isotope(None), {})]:
+            explain = {}
+            assert ent.create(data, {"explain": explain}) is ent
+            for val in {"element_id": "route101"}.values():
+                assert str(val) in explain["fetchdef"]["url"], explain["fetchdef"]["url"]
+
+    def test_should_take_direct_route_params(self):
+        given = {"element_id": "route101"}
+        fetchdef = ElementdemoSDK.test(None, runner.at_path({"params": given})).prepare(
+            {"path": "/element/{element_id}/isotope", "method": "GET"})
+        for val in given.values():
+            assert str(val) in fetchdef["url"], fetchdef["url"]
 
     def test_should_run_basic_flow(self):
         setup = _isotope_basic_setup(None)
@@ -127,7 +144,16 @@ class TestIsotopeEntity:
             "id": isotope_ref01_data["id"],
         }
         isotope_ref01_match_rm0["element_id"] = setup["idmap"].get("element_id") or setup["idmap"].get("element01")
+        if not setup["live"]:
+            assert helpers.to_map(runner.entity_data(isotope_ref01_ent.load(isotope_ref01_match_rm0, None)))["id"] == isotope_ref01_data["id"]
         isotope_ref01_ent.remove(isotope_ref01_match_rm0, None)
+        if not setup["live"]:
+            try:
+                isotope_ref01_ent.load(isotope_ref01_match_rm0, None)
+                isotope_ref01_match_rm0_gone = False
+            except Exception as err:
+                isotope_ref01_match_rm0_gone = True is getattr(err, "not_found", False)
+            assert isotope_ref01_match_rm0_gone, "the removed record must not load"
 
         if setup["live"]:
             runner.live_pace()
@@ -202,7 +228,7 @@ def _isotope_basic_setup(extra):
     options = {}
     options["entity"] = entity_data.get("existing")
 
-    client = ElementdemoSDK.test(options, extra)
+    client = ElementdemoSDK.test(options, runner.at_path(extra))
 
     # Generate idmap via transform.
     idmap = vs.transform(
@@ -243,14 +269,14 @@ def _isotope_basic_setup(extra):
             # redirect it.
             runner.live_client_options(),
             {
-                "apikey": env.get("ELEMENTDEMO_APIKEY"),
-                "server": {
+                **runner.credential(env.get("ELEMENTDEMO_APIKEY")),
+                "server": {"variable": {
                     "account_id": env.get("ELEMENTDEMO_SERVER_ACCOUNT_ID"),
-                },
+                }},
             },
             extra or {},
         ])
-        client = ElementdemoSDK(helpers.to_map(merged_opts))
+        client = ElementdemoSDK(runner.at_path(helpers.to_map(merged_opts)))
 
     _live = env.get("ELEMENTDEMO_TEST_LIVE") == "TRUE"
     return {

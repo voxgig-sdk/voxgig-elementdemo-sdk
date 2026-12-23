@@ -7,13 +7,22 @@ import {
   canonScalarKey,
   each,
   opParams,
-  jsQuote,
+  envName,
+  fact,
+  credentialIds,
+  optionPairs,
+  serverVariableOption,
+  templateSafe,
 } from '@voxgig/sdkgen'
+
+import { KIT } from '@voxgig/apidef'
 
 import {
   clone,
   walk,
 } from '@voxgig/struct'
+
+import { LANG, jsObject, jsQuote } from './Language_ts'
 
 
 
@@ -129,10 +138,40 @@ function clean(o: any, dropDefaults?: boolean): any {
 }
 
 
+// A value only a test run reads, as JSON.parse of a JSON string: tsc types
+// every key of a literal. The marks generation leaves on the model are dropped.
+function parsedJson(value: any): string {
+  if (undefined === value) return 'undefined'
+  const json = JSON.stringify(value, (key: string, v: any) => MODEL_META.includes(key) ? undefined : v)
+  return 'JSON.parse(' + templateSafe(LANG, JSON.stringify(json)) + ')'
+}
+
+
+// The client a quick start creates: its credential read from the environment
+// where the start shows one, and each server variable the URL has no default
+// for, every option at its path.
+function quickClient(model: any, showKey: boolean, showSecret: boolean): string {
+  const svars = fact(model.main[KIT], 'server').filter((v: any) => v.required)
+  const [credId, secretId] = credentialIds(model)
+  const pairs = optionPairs(model, [
+    ...(showKey && null != credId ?
+      [[credId, `process.env.${envName(model)}_APIKEY`] as [string, any]] : []),
+    ...(showSecret && null != secretId ?
+      [[secretId, `process.env.${envName(model)}_SECRET`] as [string, any]] : []),
+    ...(0 === svars.length ? [] : [[serverVariableOption(model),
+      svars.map((v: any) => [v.name, `'<${v.name}>'`]),
+      'Required: this API\'s server URL is templated on these.'] as [string, any, string]]),
+  ])
+  return `new ${model.const.Name}SDK(${0 === pairs.length ? '' : jsObject(pairs, '')})`
+}
+
+
 export {
   clean,
   formatJSONSrc,
   formatJson,
+  parsedJson,
   projectPath,
   exampleValue,
+  quickClient,
 }

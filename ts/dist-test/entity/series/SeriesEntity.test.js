@@ -44,6 +44,7 @@ const live_runner_1 = require("../../live-runner");
 const live_entity_1 = require("../../live-entity");
 const __1 = require("../../..");
 const utility_1 = require("../../utility");
+const index_1 = require("../../utility/index");
 (0, utility_1.loadEnvLocal)(__dirname + '/../../../../.env.local');
 (0, node_test_1.describe)('SeriesEntity', async () => {
     // Per-test live pacing. Delay is read from sdk-test-control.json's
@@ -71,7 +72,7 @@ const utility_1 = require("../../utility");
         for await (const _item of __1.ElementdemoSDK.test(offline).Series()
             .stream('list', undefined, { ctrl: { throw: false } })) { }
         if (null != __1.config.feature?.rbac) {
-            const denied = __1.ElementdemoSDK.test(undefined, { feature: { rbac: { active: true, deny: true } } });
+            const denied = __1.ElementdemoSDK.test(undefined, (0, index_1.atPath)({ feature: { rbac: { active: true, deny: true } } }));
             await node_assert_1.default.rejects(async () => {
                 for await (const _item of denied.Series().stream('list')) { }
             }, (err) => 'rbac_denied' === err.code);
@@ -86,7 +87,7 @@ const utility_1 = require("../../utility");
     });
     (0, node_test_1.test)('unexpected', async () => {
         const hook = new FailHook();
-        const client = new __1.ElementdemoSDK({ feature: { test: { active: true } }, extend: [hook] });
+        const client = (0, index_1.extendedClient)({ feature: { test: { active: true } }, extend: [hook] });
         await node_assert_1.default.rejects(client.Series().list(), /hook failed/);
         (0, node_assert_1.default)(0 < hook.unexpected);
         const fired = hook.unexpected;
@@ -98,7 +99,7 @@ const utility_1 = require("../../utility");
             t.skip('feature not present in this SDK: validate');
             return;
         }
-        const client = __1.ElementdemoSDK.test(undefined, { feature: { validate: { active: true } } });
+        const client = __1.ElementdemoSDK.test(undefined, (0, index_1.atPath)({ feature: { validate: { active: true } } }));
         await node_assert_1.default.rejects(client.Series().list({ "color": 1 }), (err) => 'validate_failed' === err.code);
     });
     (0, node_test_1.test)('basic', async (t) => {
@@ -109,7 +110,7 @@ const utility_1 = require("../../utility");
         }
         const setup = basicSetup();
         if (setup.live) {
-            return (0, live_entity_1.runLiveEntity)(setup, { "active": true, "alias": { "field": {} }, "fields": { "color": { "a": true, "h": "Color", "n": "color", "r": true, "sh": "Display color used by the element card renderer.", "t": "`$STRING`", "key$": "color", "index$": 0 }, "description": { "a": true, "h": "Description", "n": "description", "r": true, "sh": "One-line description of the series.", "t": "`$STRING`", "key$": "description", "index$": 1 }, "id": { "a": true, "h": "Id", "n": "id", "r": true, "sh": "Series identifier.", "t": "`$STRING`", "key$": "id", "index$": 2 }, "name": { "a": true, "h": "Name", "n": "name", "r": true, "sh": "Series name.", "t": "`$STRING`", "key$": "name", "index$": 3 } }, "id": { "field": "id", "name": "id" }, "name": "series", "op": { "list": { "input": "data", "name": "list", "points": [{ "a": true, "co": { "id": "GET /series", "source": "openapi3", "version": 2 }, "g": {}, "k": "http", "m": "GET", "o": "/series", "q": {}, "r": {}, "rs": { "kind": "json", "media": "application/json" }, "s": [{ "lit": "series" }], "t": { "req": "`reqdata`", "res": "`body`" }, "index$": 0 }], "key$": "list" }, "load": { "input": "data", "name": "load", "points": [{ "a": true, "co": { "id": "GET /series/{series_id}", "source": "openapi3", "version": 2 }, "g": { "params": [{ "a": true, "k": "param", "n": "id", "or": "series_id", "r": true, "t": "`$STRING`", "index$": 0 }] }, "k": "http", "m": "GET", "o": "/series/{series_id}", "q": { "exist": ["id"] }, "r": { "param": { "series_id": "id" } }, "rs": { "kind": "json", "media": "application/json" }, "s": [{ "lit": "series" }, { "var": "id" }], "t": { "req": "`reqdata`", "res": "`body`" }, "index$": 0 }], "key$": "load" } }, "relations": { "ancestors": [] }, "fact": { "desc": { "cell": "", "code": "", "codecell": "", "flat": "", "inline": "", "label": "", "link": "", "raw": "", "text": "", "vendor": true } }, "key$": "series", "name__orig": "series", "Name": "Series", "name_": "series", "name-": "series", "NAME": "SERIES", "index$": 3 }, { "active": true, "entity": "series", "key$": "BasicSeriesFlow", "kind": "basic", "name": "BasicSeriesFlow", "param": {}, "step": [{ "a": true, "d": {}, "i": {}, "m": {}, "o": "list", "s": [], "v": [{ "apply": "ItemExists", "def": { "ref": "series_ref01" } }], "index$": 0 }, { "a": true, "d": {}, "i": { "ref": "series_ref01", "srcdatavar": "series_ref01_data", "suffix": "_dt0" }, "m": { "id": "series01" }, "o": "load", "s": [], "v": [{ "apply": "TextFieldMark", "def": { "mark": "Mark01-series_ref01" } }], "index$": 1, "route": "GET /series/{series_id}", "record": {} }] }, 'Series', { "GET /series": { "protocol": "http", "parameters": [] }, "GET /series/{series_id}": { "protocol": "http", "parameters": [{ "name": "series_id", "in": "path", "required": true, "schema": { "type": "string" }, "index$": 0 }] } }, { strict: LIVE_STRICT, t });
+            return (0, live_entity_1.runLiveEntity)(setup, JSON.parse("{\"active\":true,\"alias\":{\"field\":{}},\"fields\":{\"color\":{\"a\":true,\"h\":\"Color\",\"n\":\"color\",\"r\":true,\"sh\":\"Display color used by the element card renderer.\",\"t\":\"`$STRING`\"},\"description\":{\"a\":true,\"h\":\"Description\",\"n\":\"description\",\"r\":true,\"sh\":\"One-line description of the series.\",\"t\":\"`$STRING`\"},\"id\":{\"a\":true,\"h\":\"Id\",\"n\":\"id\",\"r\":true,\"sh\":\"Series identifier.\",\"t\":\"`$STRING`\"},\"name\":{\"a\":true,\"h\":\"Name\",\"n\":\"name\",\"r\":true,\"sh\":\"Series name.\",\"t\":\"`$STRING`\"}},\"id\":{\"field\":\"id\",\"name\":\"id\"},\"name\":\"series\",\"op\":{\"list\":{\"input\":\"data\",\"name\":\"list\",\"points\":[{\"a\":true,\"co\":{\"id\":\"GET /series\",\"source\":\"openapi3\",\"version\":2},\"cr\":\"required\",\"g\":{},\"k\":\"http\",\"m\":\"GET\",\"o\":\"/series\",\"q\":{},\"r\":{},\"rs\":{\"kind\":\"json\",\"media\":\"application/json\"},\"s\":[{\"lit\":\"series\"}],\"t\":{\"req\":\"`reqdata`\",\"res\":\"`body`\"}}]},\"load\":{\"input\":\"data\",\"name\":\"load\",\"points\":[{\"a\":true,\"co\":{\"id\":\"GET /series/{series_id}\",\"source\":\"openapi3\",\"version\":2},\"cr\":\"required\",\"g\":{\"params\":[{\"a\":true,\"k\":\"param\",\"n\":\"id\",\"or\":\"series_id\",\"r\":true,\"t\":\"`$STRING`\"}]},\"k\":\"http\",\"m\":\"GET\",\"o\":\"/series/{series_id}\",\"q\":{\"exist\":[\"id\"]},\"r\":{\"param\":{\"series_id\":\"id\"}},\"rs\":{\"kind\":\"json\",\"media\":\"application/json\"},\"s\":[{\"lit\":\"series\"},{\"var\":\"id\"}],\"t\":{\"req\":\"`reqdata`\",\"res\":\"`body`\"}}]}},\"relations\":{\"ancestors\":[]},\"fact\":{\"desc\":{\"cell\":\"\",\"code\":\"\",\"codecell\":\"\",\"flat\":\"\",\"inline\":\"\",\"label\":\"\",\"link\":\"\",\"raw\":\"\",\"text\":\"\",\"vendor\":true}},\"name__orig\":\"series\",\"Name\":\"Series\",\"name_\":\"series\",\"name-\":\"series\",\"NAME\":\"SERIES\"}"), JSON.parse("{\"active\":true,\"entity\":\"series\",\"kind\":\"basic\",\"name\":\"BasicSeriesFlow\",\"param\":{},\"step\":[{\"a\":true,\"d\":{},\"i\":{},\"m\":{},\"o\":\"list\",\"s\":[],\"v\":[{\"apply\":\"ItemExists\",\"def\":{\"ref\":\"series_ref01\"}}]},{\"a\":true,\"d\":{},\"i\":{\"ref\":\"series_ref01\",\"srcdatavar\":\"series_ref01_data\",\"suffix\":\"_dt0\"},\"m\":{\"id\":\"series01\"},\"o\":\"load\",\"s\":[],\"v\":[{\"apply\":\"TextFieldMark\",\"def\":{\"mark\":\"Mark01-series_ref01\"}}],\"route\":\"GET /series/{series_id}\",\"record\":{}}]}"), 'Series', JSON.parse("{\"GET /series\":{\"protocol\":\"http\",\"parameters\":[]},\"GET /series/{series_id}\":{\"protocol\":\"http\",\"parameters\":[{\"name\":\"series_id\",\"in\":\"path\",\"required\":true,\"schema\":{\"type\":\"string\"}}]}}"), { strict: LIVE_STRICT, t });
         }
         const client = setup.client;
         const struct = setup.struct;
@@ -126,6 +127,7 @@ const utility_1 = require("../../utility");
         const series_ref01_data_dt0 = (await series_ref01_ent.load(series_ref01_match_dt0)).data();
         (0, node_assert_1.default)(series_ref01_data_dt0.id === series_ref01_data.id);
     });
+    // <[SLOT:file]>
 });
 // main.kit.test.live.strict is true (the default is true): a live
 // request that fails, or a live test missing an input it needs,
@@ -142,7 +144,7 @@ function basicSetup(extra) {
     // TODO: need a xlang JSON parse utility in voxgig/struct with better error msgs
     const entityData = JSON.parse(entityDataSource);
     options.entity = entityData.existing;
-    let client = __1.ElementdemoSDK.test(options, extra);
+    let client = __1.ElementdemoSDK.test(options, (0, index_1.atPath)(extra));
     const struct = client.utility().struct;
     const merge = struct.merge;
     const transform = struct.transform;
@@ -168,15 +170,15 @@ function basicSetup(extra) {
         if (!idmap || Array.isArray(idmap) || typeof idmap !== 'object') {
             throw new Error('Live ENTID must be a JSON object');
         }
-        client = new __1.ElementdemoSDK(merge([
+        client = new __1.ElementdemoSDK((0, index_1.atPath)(merge([
             // FIRST, so the generated fields below win: sdk-test-control.json's
             // test.client.options adds to the live client, it does not redirect it.
             (0, utility_1.liveClientOptions)(),
             {
-                apikey: env.ELEMENTDEMO_APIKEY,
-                server: {
-                    account_id: env.ELEMENTDEMO_SERVER_ACCOUNT_ID,
-                },
+                ...(0, index_1.credential)(env.ELEMENTDEMO_APIKEY),
+                server: { variable: {
+                        account_id: env.ELEMENTDEMO_SERVER_ACCOUNT_ID,
+                    } },
             },
             // 'extra || {}', not a bare 'extra': struct.merge returns UNDEFINED when the
             // last entry is undefined, and basicSetup is normally called with no
@@ -185,7 +187,7 @@ function basicSetup(extra) {
             // while there was nothing in that object; not harmless now.
             extra || {},
             { system: { fetch: transport.fetch } }
-        ]));
+        ])));
     }
     const setup = {
         idmap,

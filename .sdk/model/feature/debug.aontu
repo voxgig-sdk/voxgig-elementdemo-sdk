@@ -12,17 +12,21 @@ main: kit: feature: debug: {
 
   config: {
     options: {
-      active: false
+      active: *false | boolean
       # maximum retained entries
       max: 100
       # header names masked in captured traces IN ADDITION to the SDK's own
       # clean rules (clean.keys and every registered secret value), which
       # apply to the whole entry, url and error message included
       redact: ['authorization', 'cookie', 'set-cookie', 'api-key', 'apikey', 'x-api-key', 'idempotency-key']
+      # each entry also holds what the call built: the context, the spec and
+      # the fetch definition, each as the step that built it left it
+      trace: false
     }
   }
 
   hook: {
+    PrePoint: active: true
     PreRequest: active: true
     PreResponse: active: true
     PreDone: active: true
@@ -36,4 +40,13 @@ main: kit: feature: debug: config: optspec: {
   now: '`$FUNCTION`'
   # receives each trace entry as it is recorded
   onEntry: '`$FUNCTION`'
+}
+
+
+main: kit: feature: debug: option: {
+  max: desc: 'The most entries the feature keeps.'
+  redact: desc: 'Header names to mask, added to `clean.keys`.'
+  trace: desc: 'Whether each entry carries the context, the spec and the fetch definition.'
+  now: desc: 'A clock to use in place of the system\'s.'
+  onEntry: { name: 'sink', desc: 'A function called with each finished entry.' }
 }

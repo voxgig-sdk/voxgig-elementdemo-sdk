@@ -26,6 +26,10 @@ function sdkhooks(sdk) {
             if (null != ctx && 'object' === typeof ctx) {
                 ;
                 ctx.utility = utility;
+                // A context starts with no step output; a case may set some, such as the auth step's mark.
+                if (ctx !== val && null != val?.out && 'object' === typeof val.out) {
+                    Object.assign(ctx.out, val.out);
+                }
             }
             return ctx;
         },

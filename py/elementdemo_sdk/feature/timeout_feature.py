@@ -1,9 +1,11 @@
 # Elementdemo SDK timeout feature
 
 from __future__ import annotations
+import threading
 import time
 
 from elementdemo_sdk.feature.base_feature import ElementdemoBaseFeature
+from elementdemo_sdk.utility.transfer import transfer_of
 
 
 # Per-request timeout. Wraps the active transport with a deadline of `ms`
@@ -21,6 +23,7 @@ class ElementdemoTimeoutFeature(ElementdemoBaseFeature):
         self.active = True
         self.client = None
         self.options = {}
+        self._lock = threading.Lock()
 
     def init(self, ctx, options):
         self.client = ctx.client
@@ -44,7 +47,8 @@ class ElementdemoTimeoutFeature(ElementdemoBaseFeature):
 
     def _with_timeout(self, ctx, url, fetchdef, inner):
         ms = 30000 if self.options.get("ms") is None else self.options.get("ms")
-        if ms <= 0:
+        # A file transfer is timed by the core fetcher's connect and idle limits.
+        if ms <= 0 or transfer_of(ctx, fetchdef) is not None:
             return inner(ctx, url, fetchdef)
 
         # Annotate the fetch definition so a real transport can cancel the
@@ -71,8 +75,9 @@ class ElementdemoTimeoutFeature(ElementdemoBaseFeature):
 
     def _track(self, ctx, ms):
         client = self.client
-        track = getattr(client, "_timeout", None)
-        if track is None:
-            track = {"count": 0, "ms": ms}
-            client._timeout = track
-        track["count"] += 1
+        with self._lock:
+            track = getattr(client, "_timeout", None)
+            if track is None:
+                track = {"count": 0, "ms": ms}
+                client._timeout = track
+            track["count"] += 1

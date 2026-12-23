@@ -38,6 +38,17 @@ func fclean(ctx *core.Context, record map[string]any) map[string]any {
 	return record
 }
 
+// A sink's panic or returned error never changes the operation's outcome.
+func fsink(sink any, record map[string]any) {
+	defer func() { _ = recover() }()
+	switch fn := sink.(type) {
+	case func(map[string]any):
+		fn(record)
+	case func(map[string]any) error:
+		_ = fn(record)
+	}
+}
+
 func (f *BaseFeature) GetVersion() string { return f.Version }
 func (f *BaseFeature) GetName() string    { return f.Name }
 func (f *BaseFeature) GetActive() bool    { return f.Active }
@@ -56,3 +67,39 @@ func (f *BaseFeature) PreResponse(ctx *core.Context)                   {}
 func (f *BaseFeature) PreResult(ctx *core.Context)                     {}
 func (f *BaseFeature) PreDone(ctx *core.Context)                       {}
 func (f *BaseFeature) PreUnexpected(ctx *core.Context)                 {}
+
+// What a file transfer moved, for a record of it; never the bytes themselves.
+// A stream handed to the caller is read after the record: it has no count.
+type transferBytes struct {
+	slot      string
+	direction string
+	bytes     int64
+	streamed  bool
+}
+
+func transferMoved(ctx *core.Context) *transferBytes {
+	transfer := ctx.Transfer
+	if nil == transfer && nil != ctx.Ctrl {
+		transfer = ctx.Ctrl.Transfer
+	}
+	if nil == transfer {
+		return nil
+	}
+	if transfer.Streamed {
+		return &transferBytes{slot: transfer.Slot, direction: transfer.Direction, streamed: true}
+	}
+	moved := &transferBytes{slot: transfer.Slot, direction: transfer.Direction, bytes: transfer.Count}
+	if 0 == moved.bytes && 0 == transfer.Attempt {
+		if "read" == transfer.Direction {
+			moved.bytes = int64(len(transfer.Bytes))
+		} else if nil != ctx.Spec {
+			switch body := ctx.Spec.Body.(type) {
+			case []byte:
+				moved.bytes = int64(len(body))
+			case string:
+				moved.bytes = int64(len(body))
+			}
+		}
+	}
+	return moved
+}

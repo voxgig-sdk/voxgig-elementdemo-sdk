@@ -3,13 +3,15 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.clean = clean;
 exports.cleanAdd = cleanAdd;
 exports.cleanAddSensitive = cleanAddSensitive;
+exports.cleanDefaults = cleanDefaults;
 exports.cleanKey = cleanKey;
 exports.cleanSecret = cleanSecret;
+exports.cleanValues = cleanValues;
 exports.makeCleanConfig = makeCleanConfig;
 exports.setMessage = setMessage;
-exports.splitvalues = splitvalues;
 const Schema_1 = require("../Schema");
 const MediaUtility_1 = require("./MediaUtility");
+const StructUtility_1 = require("./StructUtility");
 // Everything that leaves the pipeline passes through clean; inside it data
 // stays raw, so a hook can still read the header it must add to. See
 // docs/explanation/secret-redaction.md.
@@ -20,38 +22,38 @@ const BINARY = 'binary$';
 function normkey(key) {
     return String(key).toLowerCase().replace(/[-_]/g, '');
 }
-function splitkeys(keys) {
-    return String(null == keys ? '' : keys)
-        .split(/\s*,\s*/)
-        .map(normkey)
-        .filter((k) => '' !== k);
+// The names a list of keys gives, each as a key is compared.
+function cleanKeys(keys) {
+    return cleanValues(keys).map(normkey).filter((k) => '' !== k);
 }
-function splitvalues(values) {
-    if (Array.isArray(values)) {
-        return values.filter((v) => 'string' === typeof v);
-    }
-    return String(null == values ? '' : values)
-        .split(/\s*,\s*/)
-        .filter((v) => '' !== v);
+function cleanValues(values) {
+    return Array.isArray(values) ? values.filter((v) => 'string' === typeof v) : [];
 }
 function count(val, dflt) {
-    const n = Math.floor(Number(val));
-    return Number.isFinite(n) && 0 <= n ? n : dflt;
+    return Number.isInteger(val) && 0 <= val ? val : dflt;
+}
+// Each clean setting's default: the table's where the spec holds a type, else the spec's.
+function cleanDefaults() {
+    return Object.fromEntries(['active', 'keys', 'values', 'mask', 'hint', 'min'].map((key) => {
+        const entry = Schema_1.OPTION['clean.' + key];
+        return [key, undefined !== entry?.default ? entry.default :
+                (0, StructUtility_1.getpath)(Schema_1.OPTSPEC, entry?.path ?? 'clean.' + key)];
+    }));
 }
 // A context without options (makeError accepts a bare one) still masks by
-// the schema defaults.
+// the defaults.
 function cleanConfig(ctx) {
-    const derived = ctx?.options?.__derived__?.clean;
+    const derived = ctx?.cleancfg;
     if (null != derived) {
         return derived;
     }
-    return makeCleanConfig(Schema_1.OPTSPEC?.clean);
+    return makeCleanConfig(cleanDefaults());
 }
 function makeCleanConfig(cleanopts) {
     const opts = cleanopts || {};
     return {
         active: false !== opts.active,
-        keys: splitkeys(opts.keys),
+        keys: cleanKeys(opts.keys),
         values: [],
         mask: 'string' === typeof opts.mask ? opts.mask : '[redacted]',
         hint: count(opts.hint, 0),
@@ -133,16 +135,26 @@ function binaryBodies(ctx, cfg) {
     const bodies = [];
     const body = ctx?.point?.body;
     if ('raw' === body?.kind && true === body.binary) {
+        const raw = ctx.sources?.[MediaUtility_1.RAW_BODY] ?? ctx.reqdata?.[MediaUtility_1.RAW_BODY];
         bodies.push({
-            live: [ctx.spec?.body, ctx.reqdata?.[MediaUtility_1.RAW_BODY]].filter(known),
+            live: [ctx.spec?.body, raw, raw?.data].filter(known),
             type: 'string' === typeof body.media ? body.media : undefined,
+            sized: true,
+        });
+    }
+    // An encoded multipart body, and a form body that carries a file.
+    const files = Array.isArray(body?.fields) && body.fields.some((f) => true === f?.binary);
+    if ('multipart' === body?.kind || ('form' === body?.kind && files)) {
+        bodies.push({
+            live: [ctx.spec?.body].filter(known),
+            type: (0, MediaUtility_1.headerValue)(ctx.spec?.headers, 'content-type') || undefined,
             sized: true,
         });
     }
     const response = ctx?.response;
     const type = (0, MediaUtility_1.headerValue)(response?.headers, 'content-type');
     if (null != response && (0, MediaUtility_1.isBinaryResponse)(ctx.point, type)) {
-        bodies.push({ live: [response.body].filter(known), type: '' === type ? undefined : type, sized: false });
+        bodies.push({ live: [response.body, ctx.result?.text].filter(known), type: '' === type ? undefined : type, sized: false });
     }
     return bodies.filter((bin) => 0 < bin.live.length);
 }

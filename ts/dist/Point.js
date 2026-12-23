@@ -21,6 +21,8 @@ class Point {
     transform;
     // The fields a list, load or remove sends in a request body.
     fields;
+    body;
+    response;
     constructor(altmap) {
         this.args = (0, StructUtility_1.getprop)(altmap, 'args', { params: [] });
         this.kind = (0, StructUtility_1.getprop)(altmap, 'kind', 'http');
@@ -38,6 +40,8 @@ class Point {
         this.alias = (0, StructUtility_1.getprop)(altmap, 'alias', {});
         this.transform = (0, StructUtility_1.getprop)(altmap, 'transform', { req: undefined, res: undefined });
         this.fields = (0, StructUtility_1.getprop)(altmap, 'fields');
+        this.body = (0, StructUtility_1.getprop)(altmap, 'body');
+        this.response = (0, StructUtility_1.getprop)(altmap, 'response');
     }
 }
 exports.Point = Point;

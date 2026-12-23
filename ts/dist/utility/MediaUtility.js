@@ -4,6 +4,9 @@
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.RAW_BODY = void 0;
 exports.acceptOf = acceptOf;
+exports.headerInteger = headerInteger;
+exports.chosenMedia = chosenMedia;
+exports.declaredMedia = declaredMedia;
 exports.headerValue = headerValue;
 exports.isBinaryResponse = isBinaryResponse;
 exports.isJsonMedia = isJsonMedia;
@@ -13,8 +16,10 @@ exports.isRawValue = isRawValue;
 exports.isStream = isStream;
 exports.isTextMedia = isTextMedia;
 exports.mediaHeaders = mediaHeaders;
+exports.defineHeader = defineHeader;
 exports.rawBody = rawBody;
 exports.readStream = readStream;
+exports.readStreamWithin = readStreamWithin;
 // The data key of a raw request body; like `$action`, never an argument name.
 const RAW_BODY = '$body';
 exports.RAW_BODY = RAW_BODY;
@@ -45,6 +50,31 @@ function headerValue(headers, name) {
         }
     }
     return '';
+}
+function defineHeader(headers, name, value) {
+    Object.defineProperty(headers, name, { value, enumerable: true, writable: true, configurable: true });
+}
+// A numeric header, digits only: its value, undefined when absent or not all
+// digits, null when it does not fit a safe integer.
+function headerInteger(headers, name) {
+    const text = headerValue(headers, name).trim();
+    if (!/^\d+$/.test(text)) {
+        return undefined;
+    }
+    const n = Number(text);
+    return Number.isSafeInteger(n) ? n : null;
+}
+// Every response type a point declares, in model order.
+function declaredMedia(point) {
+    const res = point?.response;
+    const alts = Array.isArray(res?.alternatives) ? res.alternatives : [];
+    return [res?.media, ...alts.map((alt) => alt?.media)]
+        .filter((media) => 'string' === typeof media && '' !== media);
+}
+// The declared type a call names with ctrl.accept, in its declared spelling.
+function chosenMedia(point, accept) {
+    const want = String(accept).trim().toLowerCase();
+    return declaredMedia(point).find((media) => want === media.toLowerCase());
 }
 function acceptOf(point) {
     const res = point?.response;
@@ -100,23 +130,29 @@ function isStream(value) {
 // A stream can be read once. makeRequest reads it before the first attempt,
 // so that a retry sends the same bytes again.
 async function readStream(stream) {
+    return (await readStreamWithin(stream, Infinity));
+}
+// As readStream, but undefined once past `max` bytes, read no further.
+async function readStreamWithin(stream, max) {
     const chunks = [];
-    if ('undefined' !== typeof ReadableStream && stream instanceof ReadableStream) {
-        const reader = stream.getReader();
-        for (;;) {
-            const { done, value } = await reader.read();
-            if (done) {
-                break;
-            }
-            chunks.push(chunkBytes(value));
+    let count = 0;
+    const reader = 'undefined' !== typeof ReadableStream && stream instanceof ReadableStream ?
+        stream.getReader() : undefined;
+    const iterator = null == reader ? stream[Symbol.asyncIterator]() : undefined;
+    for (;;) {
+        const { done, value } = null != reader ? await reader.read() : await iterator.next();
+        if (done) {
+            break;
         }
-    }
-    else {
-        for await (const chunk of stream) {
-            chunks.push(chunkBytes(chunk));
+        const chunk = chunkBytes(value);
+        count += chunk.byteLength;
+        if (max < count) {
+            await (null != reader ? reader.cancel() : iterator.return?.());
+            return undefined;
         }
+        chunks.push(chunk);
     }
-    const out = new Uint8Array(chunks.reduce((n, c) => n + c.byteLength, 0));
+    const out = new Uint8Array(count);
     let at = 0;
     for (const chunk of chunks) {
         out.set(chunk, at);

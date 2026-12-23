@@ -8,16 +8,18 @@ const node_assert_1 = __importDefault(require("node:assert"));
 const live_runner_1 = require("../../live-runner");
 const __1 = require("../../..");
 const utility_1 = require("../../utility");
+const index_1 = require("../../utility/index");
 (0, utility_1.loadEnvLocal)(__dirname + '/../../../../.env.local');
 (0, node_test_1.describe)('IsotopeDirect', async () => {
     // Per-test live pacing. Delay is read from sdk-test-control.json's
     // `test.live.delayMs`; only sleeps when ELEMENTDEMO_TEST_LIVE=TRUE.
     (0, node_test_1.afterEach)((0, utility_1.liveDelay)('ELEMENTDEMO_TEST_LIVE'));
     (0, node_test_1.test)('direct-exists', async () => {
-        const sdk = new __1.ElementdemoSDK({
+        const sdk = new __1.ElementdemoSDK((0, index_1.atPath)({
+            auth: { active: false },
             base: 'http://localhost:8080',
             system: { fetch: async () => ({}) }
-        });
+        }));
         (0, node_assert_1.default)('function' === typeof sdk.direct);
         (0, node_assert_1.default)('function' === typeof sdk.prepare);
     });
@@ -82,6 +84,7 @@ const utility_1 = require("../../utility");
             (0, node_assert_1.default)(result.status === 200);
             (0, node_assert_1.default)(null != result.data);
             (0, node_assert_1.default)(result.data.id === 'direct01');
+            (0, node_assert_1.default)(result.text === setup.body);
             (0, node_assert_1.default)(calls.length === 1);
             (0, node_assert_1.default)(calls[0].init.method === 'GET');
             (0, node_assert_1.default)(calls[0].url.includes('direct01'));
@@ -128,6 +131,7 @@ const utility_1 = require("../../utility");
             const listArr = unwrapListData(result.data);
             (0, node_assert_1.default)(Array.isArray(listArr));
             (0, node_assert_1.default)(listArr.length === 2);
+            (0, node_assert_1.default)(result.text === setup.body);
             (0, node_assert_1.default)(calls.length === 1);
             (0, node_assert_1.default)(calls[0].init.method === 'GET');
             (0, node_assert_1.default)(calls[0].url.includes('direct01'));
@@ -153,32 +157,34 @@ function directSetup(mockres) {
         const transport = (0, live_runner_1.createLiveTransport)();
         // Merged so the generated fields win: sdk-test-control.json's
         // test.client.options adds to the live client, it does not redirect it.
-        const client = new __1.ElementdemoSDK(Object.assign({}, (0, utility_1.liveClientOptions)(), { system: { fetch: transport.fetch },
-            apikey: env.ELEMENTDEMO_APIKEY,
-            server: {
-                account_id: env.ELEMENTDEMO_SERVER_ACCOUNT_ID,
-            },
-        }));
+        const client = new __1.ElementdemoSDK((0, index_1.atPath)(Object.assign({}, (0, utility_1.liveClientOptions)(), { system: { fetch: transport.fetch },
+            ...(0, index_1.credential)(env.ELEMENTDEMO_APIKEY),
+            server: { variable: {
+                    account_id: env.ELEMENTDEMO_SERVER_ACCOUNT_ID,
+                } },
+        })));
         let idmap = env['ELEMENTDEMO_TEST_ISOTOPE_ENTID'];
         if ('string' === typeof idmap && idmap.startsWith('{')) {
             idmap = JSON.parse(idmap);
         }
         return { client, calls, live, idmap, transport };
     }
+    const body = JSON.stringify(null != mockres ? mockres : { id: 'direct01' });
     const mockFetch = async (url, init) => {
         calls.push({ url, init });
         return {
             status: 200,
             statusText: 'OK',
             headers: {},
-            json: async () => (null != mockres ? mockres : { id: 'direct01' }),
+            text: async () => body,
         };
     };
-    const client = new __1.ElementdemoSDK({
+    const client = new __1.ElementdemoSDK((0, index_1.atPath)({
+        auth: { active: false },
         base: 'http://localhost:8080',
         system: { fetch: mockFetch },
-    });
-    return { client, calls, live, idmap: {} };
+    }));
+    return { client, calls, live, idmap: {}, body };
 }
 // direct() returns the raw response body. List endpoints often wrap the
 // array in an envelope (e.g. { data: [...] }, { entities: [...] },

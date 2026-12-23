@@ -9,6 +9,7 @@ declare class RetryFeature extends BaseFeature {
     _options: any;
     init(ctx: Context, options: FeatureOptions): void | Promise<any>;
     _withRetry(this: any, ctx: any, url: string, fetchdef: any, inner: any): Promise<any>;
+    _spent(this: any, ctx: any, res: any): Error;
     _retryable(this: any, res: any): boolean;
     _backoff(this: any, res: any, attempt: number, minDelay: number, maxDelay: number, factor: number): number;
     _retryAfter(this: any, res: any): number | null;

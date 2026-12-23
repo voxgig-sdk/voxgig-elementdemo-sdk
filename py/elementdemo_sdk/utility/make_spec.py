@@ -1,13 +1,18 @@
 # Elementdemo SDK utility: make_spec
 
 from __future__ import annotations
+from typing import TYPE_CHECKING, Any
 from elementdemo_sdk.utility.voxgig_struct import voxgig_struct as vs
 from elementdemo_sdk.core.spec import ElementdemoSpec
 from elementdemo_sdk.utility.graphql import GRAPHQL_CONTENT_TYPE
-from elementdemo_sdk.utility.prepare_method import allowed
+from elementdemo_sdk.utility.option import DERIVED, OPTION, allows, listed, option
+from elementdemo_sdk.utility.media import chosen_media, declared_media
+
+if TYPE_CHECKING:
+    from elementdemo_sdk.core.context import ElementdemoContext
 
 
-def make_spec_util(ctx):
+def make_spec_util(ctx: ElementdemoContext) -> tuple[ElementdemoSpec | None, Any]:
     pre = ctx.out.get("spec")
     if pre is not None:
         # A feature hook may short-circuit with an error (see make_point).
@@ -17,25 +22,24 @@ def make_spec_util(ctx):
         return ctx.spec, None
 
     point = ctx.point
-    options = ctx.options
     utility = ctx.utility
 
     base = ""
-    b = vs.getprop(options, "base")
+    b = option(ctx, OPTION["base"])
     if isinstance(b, str):
         base = b
 
     prefix = ""
-    p = vs.getprop(options, "prefix")
+    p = option(ctx, OPTION["path.prefix"])
     if isinstance(p, str):
         prefix = p
 
     suffix = ""
-    s = vs.getprop(options, "suffix")
+    s = option(ctx, OPTION["path.suffix"])
     if isinstance(s, str):
         suffix = s
 
-    parts = []
+    parts: list[Any] = []
     if point is not None:
         pt = vs.getprop(point, "parts")
         if isinstance(pt, list):
@@ -51,15 +55,30 @@ def make_spec_util(ctx):
 
     ctx.spec.method = utility.prepare_method(ctx)
 
-    allow_method = vs.getpath(options, "allow.method")
-    if not allowed(allow_method, ctx.spec.method):
+    if not allows(option(ctx, DERIVED["allowmethod"]), ctx.spec.method):
         return None, ctx.make_error("spec_method_allow",
-            'Method "' + str(ctx.spec.method) +
-            '" not allowed by SDK option allow.method value: "' + str(allow_method) + '"')
+            'Method "' + str(ctx.spec.method) + '" not allowed by SDK option ' +
+            OPTION["allow.method"]["path"] + ' value: "' +
+            listed(option(ctx, OPTION["allow.method"])) + '"')
 
     ctx.spec.params = utility.prepare_params(ctx)
     ctx.spec.query = utility.prepare_query(ctx)
     ctx.spec.headers = utility.prepare_headers(ctx)
+
+    # A call's accept names one declared response type, and wins over the client's.
+    want = getattr(ctx.ctrl, "accept", None) if ctx.ctrl is not None else None
+    if want is not None:
+        accept = chosen_media(point, want)
+        if accept is None:
+            return None, ctx.make_error("spec_accept_undeclared",
+                'Accept "' + str(want) + '" is not a response type operation "' +
+                ctx.op.name + '" declares (declared: ' +
+                (", ".join(declared_media(point)) or "none") + ').')
+        headers = ctx.spec.headers if isinstance(ctx.spec.headers, dict) else {}
+        for key in [k for k in headers if "accept" == str(k).lower()]:
+            del headers[key]
+        headers["accept"] = accept
+        ctx.spec.headers = headers
 
     if "graphql" == vs.getprop(point, "kind"):
         # GraphQL addresses one endpoint: no path parts, no query string,

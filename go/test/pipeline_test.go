@@ -2,17 +2,23 @@ package sdktest
 
 
 import (
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"reflect"
 	"regexp"
+	"strings"
 	"testing"
 
 	sdk "github.com/voxgig-sdk/voxgig-elementdemo-sdk/go"
+	"github.com/voxgig-sdk/voxgig-elementdemo-sdk/go/core"
 )
 
 // plClient builds a client + isolated utility + context factory for
 // pipeline utility tests.
 func plClient(t *testing.T, sdkopts map[string]any) (*sdk.ElementdemoSDK, *sdk.Utility) {
 	t.Helper()
-	client := sdk.TestSDK(nil, sdkopts)
+	client := sdk.TestSDK(nil, atPath(sdkopts))
 	return client, client.GetUtility()
 }
 
@@ -189,6 +195,137 @@ func TestPipelineMakeResult(t *testing.T) {
 	})
 }
 
+// The first entity the client makes, whatever this API names it.
+func plAnEntity(t *testing.T, client *sdk.ElementdemoSDK) sdk.Entity {
+	t.Helper()
+	argType := reflect.TypeOf(map[string]any{})
+	entType := reflect.TypeOf((*sdk.Entity)(nil)).Elem()
+	accessors := reflect.ValueOf(client)
+	for i := 0; i < accessors.NumMethod(); i++ {
+		acc := accessors.Method(i)
+		at := acc.Type()
+		if 1 != at.NumIn() || argType != at.In(0) || 1 != at.NumOut() || !at.Out(0).Implements(entType) {
+			continue
+		}
+		if ent, ok := acc.Call([]reflect.Value{reflect.Zero(argType)})[0].Interface().(sdk.Entity); ok && nil != ent {
+			return ent
+		}
+	}
+	t.Skip("this SDK has no entity")
+	return nil
+}
+
+// A hook that records each name it fires, in front of the utility's own.
+func plRecording(utility *sdk.Utility) *[]string {
+	fired := []string{}
+	hook := utility.FeatureHook
+	utility.FeatureHook = func(ctx *sdk.Context, name string) {
+		fired = append(fired, name)
+		hook(ctx, name)
+	}
+	return &fired
+}
+
+// These records as a list operation's result, shaped by MakeResult.
+func plListed(t *testing.T, client *sdk.ElementdemoSDK, ent sdk.Entity, records []any) []any {
+	t.Helper()
+	utility := client.GetRootCtx().Utility
+	ctx := utility.MakeContext(map[string]any{"opname": "list", "entity": ent}, client.GetRootCtx())
+	ctx.Spec = sdk.NewSpec(map[string]any{"step": ""})
+	ctx.Result = sdk.NewResult(map[string]any{"resdata": records})
+	result, err := utility.MakeResult(ctx)
+	if err != nil {
+		t.Fatalf("MakeResult failed: %v", err)
+	}
+	listed, _ := result.Resdata.([]any)
+	return listed
+}
+
+// Whether an entity holds this utility, read off the entity.
+func plHolds(t *testing.T, ent any, utility *sdk.Utility) bool {
+	t.Helper()
+	held := reflect.Indirect(reflect.ValueOf(ent)).FieldByName("utility")
+	if !held.IsValid() || reflect.Pointer != held.Kind() {
+		t.Fatalf("%T holds no utility", ent)
+	}
+	return held.Pointer() == reflect.ValueOf(utility).Pointer()
+}
+
+func TestPipelineListedRecords(t *testing.T) {
+	items := func() []any {
+		return []any{
+			map[string]any{"id": "item0"},
+			map[string]any{"id": "item1"},
+			map[string]any{"id": "item2"},
+		}
+	}
+
+	t.Run("each-record-is-one-entity-on-the-client-utility-with-each-hook-once", func(t *testing.T) {
+		client := sdk.TestSDK(nil, nil)
+		ent := plAnEntity(t, client)
+		utility := client.GetRootCtx().Utility
+		fired := plRecording(utility)
+
+		listed := plListed(t, client, ent, items())
+
+		count := func(name string) int {
+			n := 0
+			for _, f := range *fired {
+				if name == f {
+					n++
+				}
+			}
+			return n
+		}
+		counts := []int{count("PostConstructEntity"), count("SetData"), count("GetData")}
+		if !reflect.DeepEqual([]int{3, 3, 3}, counts) {
+			t.Errorf("PostConstructEntity, SetData and GetData fired %v times for 3 records", counts)
+		}
+		if 3 != len(listed) {
+			t.Fatalf("expected 3 entities, got %v", listed)
+		}
+		for i, e := range listed {
+			if !plHolds(t, e, utility) {
+				t.Errorf("listed record %d holds a utility of its own, not the client's", i)
+			}
+			if data := e.(sdk.Entity).Data(); !reflect.DeepEqual(items()[i], data) {
+				t.Errorf("listed record %d holds %v", i, data)
+			}
+		}
+	})
+
+	t.Run("an-entity-sees-a-utility-member-the-client-sets-after-the-entity-was-made", func(t *testing.T) {
+		client := sdk.TestSDK(nil, nil)
+		ent := plAnEntity(t, client)
+		fired := plRecording(client.GetRootCtx().Utility)
+		ent.Data(map[string]any{"id": "item0"})
+		if !reflect.DeepEqual([]string{"SetData", "GetData"}, *fired) {
+			t.Errorf("expected SetData and GetData through the client's hook, got %v", *fired)
+		}
+	})
+
+	// Counted against a base lacking one of the two, so that only what
+	// differs between the runs is compared.
+	t.Run("a-context-makes-no-control-or-meta-it-takes-from-its-base", func(t *testing.T) {
+		client := sdk.TestSDK(nil, nil)
+		ent := plAnEntity(t, client)
+		utility := client.GetRootCtx().Utility
+		ctxmap := map[string]any{"entity": ent}
+		made := func(base *sdk.Context) float64 {
+			return testing.AllocsPerRun(1000, func() { utility.MakeContext(ctxmap, base) })
+		}
+		base := utility.MakeContext(map[string]any{}, client.GetRootCtx())
+		noctrl, nometa := *base, *base
+		noctrl.Ctrl = nil
+		nometa.Meta = nil
+		taken, ctrl, meta := made(base), made(&noctrl), made(&nometa)
+		if taken >= ctrl || taken >= meta {
+			t.Errorf("a context taking its base's control and meta made %v objects, one making its "+
+				"control %v, one making its meta %v", taken, ctrl, meta)
+		}
+	})
+}
+
 func TestPipelineMakeRequest(t *testing.T) {
 	client, _ := plClient(t, nil)
 
@@ -278,6 +415,124 @@ func TestPipelineMakeRequest(t *testing.T) {
 			t.Error("expected explain.fetchdef recorded")
 		}
 	})
+
+	t.Run("cleaned-explain-keeps-the-body-size-never-a-sensitive-field", func(t *testing.T) {
+		field := "CANARY-PW-j4k8m2n6p0"
+		sent := ""
+		utility := utilWith(func(_ *sdk.Context, _ string, fetchdef map[string]any) (any, error) {
+			sent, _ = fetchdef["body"].(string)
+			return fhResponse(200, nil, nil), nil
+		})
+		ctx := plCtx(client, utility, map[string]any{"explain": map[string]any{}})
+		ctx.Spec = sdk.NewSpec(map[string]any{
+			"base": "http://h", "path": "a", "method": "POST", "headers": map[string]any{}, "step": "s",
+			"body": map[string]any{"password": field, "title": "t"},
+		})
+		if _, err := utility.MakeRequest(ctx); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		ctx.Ctrl.Explain["spec"] = ctx.Spec
+		ctx.Result.Ok = true
+		if _, err := utility.Done(ctx); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if !strings.Contains(sent, field) {
+			t.Fatalf("the transport was not handed the field: %q", sent)
+		}
+		record, err := json.Marshal(ctx.Ctrl.Explain)
+		if err != nil || strings.Contains(string(record), field) || !strings.Contains(string(record), "fetchdef") {
+			t.Errorf("the explain record carries the field: %s (%v)", record, err)
+		}
+		fetchdef, _ := ctx.Ctrl.Explain["fetchdef"].(map[string]any)
+		if _, has := fetchdef["body"]; has {
+			t.Errorf("the explain record keeps the body: %v", fetchdef)
+		}
+		if fetchdef["bodySize"] != len(sent) || fetchdef["method"] != "POST" {
+			t.Errorf("expected bodySize %d and POST, got %v", len(sent), fetchdef)
+		}
+	})
+
+	t.Run("an-answer-beside-an-error-held-as-stream-and-body-is-let-go-once", func(t *testing.T) {
+		body := &fhLetGo{}
+		utility := utilWith(func(ctx *sdk.Context, _ string, _ map[string]any) (any, error) {
+			res := fhHeld(200, body)
+			res["stream"] = body
+			return res, ctx.MakeError("boom", "boom")
+		})
+		ctx := plCtx(client, utility, nil)
+		ctx.Spec = reqSpec()
+		resp, err := utility.MakeRequest(ctx)
+		if err != nil || fhErrCode(resp.Err) != "boom" {
+			t.Fatalf("expected the transport error carried, got %v", err)
+		}
+		if released := body.count(); 1 != released {
+			t.Errorf("the answer was let go %d time(s)", released)
+		}
+	})
+
+	// A failed call's answer that offers no json(): no step reads its body.
+	t.Run("an-unread-answer-to-a-failed-call-is-let-go-once", func(t *testing.T) {
+		shapes := map[string]int{}
+		for shape, status := range map[string]int{"its own error": 200, "a failed status": 503} {
+			body := &fhLetGo{}
+			utility := utilWith(func(ctx *sdk.Context, _ string, _ map[string]any) (any, error) {
+				res := fhHeld(status, body)
+				delete(res, "json")
+				if 200 == status {
+					res["err"] = ctx.MakeError("own", "own")
+				}
+				return res, nil
+			})
+			ctx := plCtx(client, utility, nil)
+			ctx.Spec = reqSpec()
+			if _, err := utility.MakeRequest(ctx); err != nil {
+				t.Fatalf("%s: %v", shape, err)
+			}
+			if _, err := utility.MakeResponse(ctx); err != nil || nil == ctx.Result.Err {
+				t.Fatalf("%s: expected the call to fail, got %v", shape, err)
+			}
+			shapes[shape] = body.count()
+		}
+		if want := map[string]int{"its own error": 1, "a failed status": 1}; !reflect.DeepEqual(want, shapes) {
+			t.Errorf("the answers were let go %v time(s)", shapes)
+		}
+	})
+}
+
+func TestPipelineDirectLetsGo(t *testing.T) {
+	body := &fhLetGo{}
+	client := newClient(atPath(map[string]any{
+		"auth":  map[string]any{"active": false},
+		"base":  "http://direct.test/api",
+		"allow": map[string]any{"op": []any{"direct"}},
+		"system": map[string]any{
+			"fetch": func(string, map[string]any) (map[string]any, error) {
+				return fhHeld(200, body), errors.New("read: connection reset by peer")
+			},
+		},
+	}))
+	res, err := client.Direct(map[string]any{"path": "/thing"})
+	if nil != err || true == res["ok"] {
+		t.Fatalf("expected the direct call to fail in-band, got %v (%v)", res, err)
+	}
+	if released := body.count(); 1 != released {
+		t.Errorf("the answer returned beside the error was let go %d time(s)", released)
+	}
+}
+
+func TestPipelinePrepareBody(t *testing.T) {
+	t.Run("a-fractional-limit-buffer-reads-a-bare-stream-within-the-default", func(t *testing.T) {
+		client, utility := plClient(t, map[string]any{"limit": map[string]any{"buffer": 2.5}})
+		ctx := plCtx(client, utility, nil)
+		ctx.Op = sdk.NewOperation(map[string]any{"input": "data"})
+		ctx.Point = map[string]any{"body": map[string]any{"kind": "raw"}}
+		ctx.Reqdata = map[string]any{"$body": strings.NewReader("0123456789")}
+		ctx.Spec = sdk.NewSpec(map[string]any{"headers": map[string]any{}})
+		body := utility.PrepareBody(ctx)
+		if data, ok := body.([]byte); !ok || "0123456789" != string(data) {
+			t.Fatalf("expected the whole stream, got %v", body)
+		}
+	})
 }
 
 func TestPipelineDoneMakeError(t *testing.T) {
@@ -336,6 +591,137 @@ func TestPipelineDoneMakeError(t *testing.T) {
 			t.Error("expected explain.err recorded")
 		}
 	})
+}
+
+// An allow list entry may name an action: `<entity>.<op>:<action>`.
+func TestPipelineMakePointAllowAction(t *testing.T) {
+	client, utility := plClient(t, nil)
+	plain := map[string]any{"method": "GET", "parts": []any{"episode", "{id}"},
+		"select": map[string]any{"exist": []any{"id"}}}
+	audio := map[string]any{"method": "GET", "parts": []any{"episode", "{id}", "audio"},
+		"select": map[string]any{"exist": []any{"id"}, "$action": "audio"}}
+	point := func(allow string, reqmatch map[string]any) (string, string) {
+		ctx := plCtx(client, utility, nil)
+		ctx.Op = sdk.NewOperation(map[string]any{"name": "load", "entity": "episode",
+			"input": "match", "points": []any{plain, audio}})
+		options := map[string]any{}
+		for k, v := range atHome(ctx.Options) {
+			options[k] = v
+		}
+		options["allow"] = map[string]any{"op": []any{allow}}
+		// A context built by hand reads its own options, not its client's table.
+		ctx.Options = atPath(options)
+		ctx.Optable = nil
+		ctx.Reqmatch = reqmatch
+		ctx.Match = map[string]any{}
+		got, err := utility.MakePoint(ctx)
+		if err != nil {
+			if se, ok := err.(*sdk.ElementdemoError); ok {
+				return "", se.Code
+			}
+			return "", err.Error()
+		}
+		if 3 == len(got["parts"].([]any)) {
+			return "audio", ""
+		}
+		return "plain", ""
+	}
+	AUDIO := func() map[string]any { return map[string]any{"$action": "audio", "id": "e1"} }
+	RECORD := func() map[string]any { return map[string]any{"id": "e1"} }
+
+	cases := []struct {
+		allow    string
+		reqmatch map[string]any
+		point    string
+		code     string
+	}{
+		{"episode.load:audio", AUDIO(), "audio", ""},
+		{"episode.load:audio", RECORD(), "", "point_op_allow"},
+		{"Episode.Load:AUDIO", AUDIO(), "audio", ""},
+		{"episode.load:video", AUDIO(), "", "point_op_allow"},
+		{"episode.load", AUDIO(), "audio", ""},
+		{"load", AUDIO(), "audio", ""},
+		{"load", RECORD(), "plain", ""},
+		{"list", RECORD(), "", "point_op_allow"},
+	}
+	for _, c := range cases {
+		got, code := point(c.allow, c.reqmatch)
+		if got != c.point || code != c.code {
+			t.Errorf("allow %q, reqmatch %v: expected %q %q, got %q %q",
+				c.allow, c.reqmatch, c.point, c.code, got, code)
+		}
+	}
+
+	ctx := plCtx(client, utility, nil)
+	ctx.Op = sdk.NewOperation(map[string]any{"name": "load", "entity": "episode",
+		"input": "match", "points": []any{plain, audio}})
+	ctx.Options = atPath(map[string]any{"allow": map[string]any{"op": []any{"list"}}})
+	ctx.Optable = nil
+	ctx.Reqmatch = AUDIO()
+	if _, err := utility.MakePoint(ctx); err == nil ||
+		!regexp.MustCompile(`Operation "load:audio" not allowed`).MatchString(err.Error()) {
+		t.Errorf("expected the refusal to name load:audio, got %v", err)
+	}
+}
+
+// A create reaches a route its match or a params default fills, and of the
+// routes a call fills, takes the one whose path it names most closely.
+func TestPipelineMakePointRoute(t *testing.T) {
+	byid := map[string]any{"method": "POST", "parts": []any{"pet", "{id}"},
+		"args":   map[string]any{"params": []any{map[string]any{"name": "id", "orig": "petId"}}},
+		"select": map[string]any{"exist": []any{"id"}}}
+	plain := map[string]any{"method": "POST", "parts": []any{"pet"},
+		"args": map[string]any{"params": []any{}}, "select": map[string]any{}}
+	create := func(sdkopts map[string]any, match, reqdata map[string]any) map[string]any {
+		client, utility := plClient(t, sdkopts)
+		ctx := plCtx(client, utility, nil)
+		ctx.Op = sdk.NewOperation(map[string]any{"name": "create", "entity": "pet",
+			"input": "data", "points": []any{byid, plain}})
+		ctx.Match = match
+		ctx.Reqmatch = map[string]any{}
+		ctx.Reqdata = reqdata
+		ctx.Data = map[string]any{}
+		got, err := utility.MakePoint(ctx)
+		if err != nil {
+			t.Fatalf("create: %v", err)
+		}
+		return got
+	}
+	for _, c := range []struct {
+		name    string
+		sdkopts map[string]any
+		match   map[string]any
+		reqdata map[string]any
+		parts   int
+	}{
+		{"match", nil, map[string]any{"id": 101}, map[string]any{}, 2},
+		{"default", map[string]any{"params": map[string]any{"id": 101}}, map[string]any{}, map[string]any{}, 2},
+		{"default, API name", map[string]any{"params": map[string]any{"petId": 101}}, map[string]any{}, map[string]any{}, 2},
+		{"data", nil, map[string]any{}, map[string]any{"id": 101}, 2},
+		{"nothing given", nil, map[string]any{}, map[string]any{}, 1},
+	} {
+		if got := create(c.sdkopts, c.match, c.reqdata); c.parts != len(got["parts"].([]any)) {
+			t.Errorf("%s: expected %d parts, got %v", c.name, c.parts, got["parts"])
+		}
+	}
+
+	header := []any{map[string]any{"name": "lw_client", "orig": "Lw-Client"}}
+	users := map[string]any{"method": "GET", "parts": []any{"v2", "users"},
+		"args":   map[string]any{"header": header, "params": []any{}},
+		"select": map[string]any{"exist": []any{"lw_client"}}}
+	seat := map[string]any{"method": "GET", "parts": []any{"v2", "seats", "{seat_id}", "users"},
+		"args":   map[string]any{"header": header, "params": []any{map[string]any{"name": "seat_id", "orig": "id"}}},
+		"select": map[string]any{"exist": []any{"seat_id"}}}
+	client, utility := plClient(t, nil)
+	ctx := plCtx(client, utility, nil)
+	ctx.Op = sdk.NewOperation(map[string]any{"name": "list", "entity": "user",
+		"input": "match", "points": []any{users, seat}})
+	ctx.Reqmatch = map[string]any{"seat_id": "p1", "lw_client": "h1"}
+	ctx.Match = map[string]any{}
+	got, err := utility.MakePoint(ctx)
+	if err != nil || 4 != len(got["parts"].([]any)) {
+		t.Errorf("expected the seat route, got %v %v", got["parts"], err)
+	}
 }
 
 func TestPipelineFeatureAdd(t *testing.T) {
@@ -412,29 +798,22 @@ func TestPipelineFeatureAdd(t *testing.T) {
 }
 
 func TestPipelineFeatureOrder(t *testing.T) {
+	// The config declares each feature named here: makeOptions refuses any other.
 	resolve := func(feature any) string {
 		client, utility := plClient(t, nil)
 		ctx := utility.MakeContext(map[string]any{
 			"client":  client,
 			"utility": utility,
 		}, client.GetRootCtx())
-		ctx.Options = map[string]any{"feature": feature}
-		ctx.Config = map[string]any{"options": map[string]any{}}
-		opts, err := utility.MakeOptions(ctx)
-		if err != nil {
+		ctx.Options = atPath(map[string]any{"feature": feature})
+		ctx.Config = map[string]any{"options": map[string]any{}, "feature": map[string]any{
+			"cache": map[string]any{}, "metrics": map[string]any{},
+			"retry": map[string]any{}, "test": map[string]any{}}}
+		if _, err := utility.MakeOptions(ctx); err != nil {
 			t.Fatal(err)
 		}
-		derived, _ := opts["__derived__"].(map[string]any)
-		fo, _ := derived["featureorder"].([]any)
-		out := ""
-		for i, n := range fo {
-			if i > 0 {
-				out += ","
-			}
-			s, _ := n.(string)
-			out += s
-		}
-		return out
+		fo, _ := core.Option(ctx, core.DERIVED.FeatureOrder).([]string)
+		return strings.Join(fo, ",")
 	}
 
 	t.Run("map-form-is-test-first", func(t *testing.T) {
@@ -494,13 +873,18 @@ func plAuthBag(spec *sdk.Spec, where string) map[string]any {
 	return spec.Headers
 }
 
-// plAuth is the options auth block every case passes. `basic: false` is
-// explicit: an HTTP Basic API's generated config carries `auth.basic: true`,
-// and a client that merges it in takes a branch needing a secret as well.
-// With none supplied that branch writes nothing, which the probe would then
-// read as a public API.
+// plAuth is the options auth block every case passes.
 func plAuth(prefix string) map[string]any {
-	return map[string]any{"prefix": prefix, "basic": false}
+	return map[string]any{"prefix": prefix}
+}
+
+// plKeyed is a credential, the first scheme's slots set in order, beside other options.
+func plKeyed(values []any, more map[string]any) map[string]any {
+	opts := credential(values...)
+	for k, v := range more {
+		opts[k] = v
+	}
+	return opts
 }
 
 // plAuthCredential runs PrepareAuth once with both containers present and
@@ -530,22 +914,51 @@ func plAuthProbe(t *testing.T, sdkopts map[string]any) *plAuthCred {
 
 func plAuthCredential(t *testing.T) *plAuthCred {
 	t.Helper()
-	return plAuthProbe(t, map[string]any{"apikey": "K", "auth": plAuth("Bearer")})
+	return plAuthProbe(t, keyed(plKeyed([]any{"K"}, map[string]any{"auth": plAuth("Bearer")})))
 }
 
-// plAuthAnyCredential is every credential this SDK could possibly place: both
-// credentials and Basic switched on, so whichever branch the API has,
-// something lands unless the API is public.
+// plAuthAnyCredential is every credential this SDK could place: each slot its
+// scheme binds set, so something lands unless the API is public.
 func plAuthAnyCredential(t *testing.T) *plAuthCred {
 	t.Helper()
-	return plAuthProbe(t, map[string]any{
-		"apikey": "K",
-		"secret": "S",
-		"auth":   map[string]any{"prefix": "Bearer", "basic": true},
-	})
+	return plAuthProbe(t, keyed(plKeyed([]any{"K", "S"}, map[string]any{"auth": plAuth("Bearer")})))
 }
 
 func TestPipelinePrepareAuth(t *testing.T) {
+
+	t.Run("guards-missing-spec", func(t *testing.T) {
+		client, utility := plClient(t, credential("K"))
+		ctx := plCtx(client, utility, nil)
+		ctx.Spec = nil
+		if _, err := utility.PrepareAuth(ctx); fhErrCode(err) != "auth_no_spec" {
+			t.Errorf("expected auth_no_spec, got %v", err)
+		}
+	})
+
+	// A client that signs leaves the credential to the hmac feature, so the
+	// cases below run on the scheme keyed pins.
+	if nil == keyed(nil) {
+		t.Skip(unkeyed)
+	}
+
+	// The scheme the cases run on decides what goes out: a key or a token as it
+	// is, HTTP Basic the user and password joined and base64-encoded (RFC 7617).
+	chosen := schemeOf(keyed(plKeyed([]any{"K"}, map[string]any{"auth": plAuth("Bearer")})))
+	basic := nil != chosen && "basic" == chosen["kind"]
+
+	// A primary scheme that is static and signs nothing places its credential.
+	primary, _ := sdk.MakeConfig()["schemes"].([]any)
+	static := false
+	for _, kind := range placing {
+		static = static || (0 < len(primary) && kind == core.ToMapAny(primary[0])["kind"])
+	}
+	b64 := func(text string) string { return base64.StdEncoding.EncodeToString([]byte(text)) }
+	sent := func(key string) string {
+		if basic {
+			return b64(key + ":")
+		}
+		return key
+	}
 
 	cred := plAuthCredential(t)
 
@@ -553,7 +966,7 @@ func TestPipelinePrepareAuth(t *testing.T) {
 	// first when seed is non-nil, and reports what is left there.
 	placed := func(t *testing.T, sdkopts map[string]any, seed any) (any, bool) {
 		t.Helper()
-		client, utility := plClient(t, sdkopts)
+		client, utility := plClient(t, keyed(sdkopts))
 		ctx := plCtx(client, utility, nil)
 		ctx.Spec = sdk.NewSpec(map[string]any{"step": "s"})
 		if cred != nil && seed != nil {
@@ -572,15 +985,6 @@ func TestPipelinePrepareAuth(t *testing.T) {
 		return value, has
 	}
 
-	t.Run("guards-missing-spec", func(t *testing.T) {
-		client, utility := plClient(t, map[string]any{"apikey": "K"})
-		ctx := plCtx(client, utility, nil)
-		ctx.Spec = nil
-		if _, err := utility.PrepareAuth(ctx); fhErrCode(err) != "auth_no_spec" {
-			t.Errorf("expected auth_no_spec, got %v", err)
-		}
-	})
-
 	// Without this the cases below cannot fail for an SDK whose credential the
 	// probe misses: every one of them takes the public-API path instead.
 	t.Run("probe-finds-the-credential-this-sdk-places", func(t *testing.T) {
@@ -588,15 +992,15 @@ func TestPipelinePrepareAuth(t *testing.T) {
 			t.Error("the probe missed a credential this SDK places, so every " +
 				"case below takes the public-API path")
 		}
+		if static && cred == nil {
+			t.Error("the probe found no credential, though the primary scheme places one")
+		}
 	})
 
-	t.Run("apikey-placed-where-this-api-puts-it", func(t *testing.T) {
+	t.Run("credential-placed-where-this-api-puts-it", func(t *testing.T) {
 		if cred == nil {
 			// A public API places nothing, and that is the whole assertion.
-			if _, has := placed(t, map[string]any{
-				"apikey": "K",
-				"auth":   plAuth("Bearer"),
-			}, nil); has {
+			if _, has := placed(t, plKeyed([]any{"K"}, map[string]any{"auth": plAuth("Bearer")}), nil); has {
 				t.Errorf("expected no credential placed at all")
 			}
 			return
@@ -615,7 +1019,7 @@ func TestPipelinePrepareAuth(t *testing.T) {
 		}
 		// A header credential is prefix-joined; a query credential is the raw
 		// key, because a query parameter has nowhere to put a scheme name.
-		want := "Bearer K"
+		want := "Bearer " + sent("K")
 		if "query" == cred.where {
 			want = "K"
 		}
@@ -625,55 +1029,70 @@ func TestPipelinePrepareAuth(t *testing.T) {
 		}
 	})
 
-	t.Run("raw-apikey-empty-prefix-as-is", func(t *testing.T) {
-		value, has := placed(t, map[string]any{
-			"apikey": "K",
-			"auth":   plAuth(""),
-		}, nil)
+	t.Run("raw-credential-empty-prefix-as-is", func(t *testing.T) {
+		value, has := placed(t, plKeyed([]any{"K"}, map[string]any{"auth": plAuth("")}), nil)
 		if cred == nil {
 			if has {
 				t.Errorf("expected no credential placed at all")
 			}
 			return
 		}
-		if value != cred.pair+"K" {
-			t.Errorf("expected %q, got %v", cred.pair+"K", value)
+		if value != cred.pair+sent("K") {
+			t.Errorf("expected %q, got %v", cred.pair+sent("K"), value)
 		}
 	})
 
-	t.Run("empty-apikey-drops-credential", func(t *testing.T) {
-		if _, has := placed(t, map[string]any{
-			"apikey": "",
-			"auth":   plAuth("Bearer"),
-		}, "stale"); has {
+	t.Run("empty-credential-drops-it", func(t *testing.T) {
+		if _, has := placed(t, plKeyed([]any{""}, map[string]any{"auth": plAuth("Bearer")}), "stale"); has {
 			t.Errorf("expected the credential dropped")
 		}
 	})
 
-	t.Run("missing-apikey-drops-credential", func(t *testing.T) {
+	t.Run("auth-switched-off-drops-the-credential", func(t *testing.T) {
+		off := plKeyed([]any{"K"}, map[string]any{"auth": map[string]any{"active": false}})
+		if _, has := placed(t, off, "stale"); has {
+			t.Errorf("expected the credential dropped")
+		}
+	})
+
+	t.Run("missing-credential-option-drops-the-credential", func(t *testing.T) {
 		sdkopts := map[string]any{"auth": plAuth("Bearer")}
-		client, _ := plClient(t, sdkopts)
-		options := client.OptionsMap()
-		if apikey, _ := options["apikey"].(string); apikey != "" {
-			t.Skip("SDK options carry a configured apikey; case not reproducible here")
+		client, _ := plClient(t, keyed(sdkopts))
+		options := atHome(client.Options())
+		for _, id := range slotIds(schemeOf(nil)) {
+			if value, _ := walk(options, id).(string); "" != value {
+				t.Skip("SDK options carry a configured credential; case not reproducible here")
+			}
 		}
 		if _, has := placed(t, sdkopts, "stale"); has {
 			t.Errorf("expected the credential dropped")
 		}
 	})
 
-	t.Run("public-api-no-auth-block-drops-credential", func(t *testing.T) {
-		sdkopts := map[string]any{"apikey": "K"}
-		client, _ := plClient(t, sdkopts)
-		if client.OptionsMap()["auth"] != nil {
-			// Option validation supplies an auth shape for this SDK, so a
-			// truly auth-less client cannot be constructed here (the ts test
-			// fakes the client object; Go's prepareAuth reads the concrete
-			// client options).
-			t.Skip("options always carry an auth block in this SDK")
+	// HTTP Basic joins the user with a password, which may be empty (RFC 7617):
+	// Lob documents its key as the user with a blank password.
+	t.Run("http-basic-sends-the-user-with-a-blank-password", func(t *testing.T) {
+		if basic && nil == cred {
+			t.Fatal("the probe found no credential where the scheme is HTTP Basic")
 		}
-		if _, has := placed(t, sdkopts, "stale"); has {
-			t.Errorf("expected the credential dropped")
+		if !basic || "headers" != cred.where || "" != cred.pair {
+			return
+		}
+		auth := map[string]any{"auth": plAuth("Basic")}
+		for _, c := range []struct {
+			values []any
+			want   string
+		}{
+			{[]any{"K", "S"}, "Basic " + b64("K:S")},
+			{[]any{"K"}, "Basic " + b64("K:")},
+			{[]any{"K", ""}, "Basic " + b64("K:")},
+		} {
+			if value, _ := placed(t, plKeyed(c.values, auth), nil); c.want != value {
+				t.Errorf("%v: expected %q, got %v", c.values, c.want, value)
+			}
+		}
+		if _, has := placed(t, plKeyed([]any{"", "S"}, auth), "stale"); has {
+			t.Errorf("a blank user should drop the credential")
 		}
 	})
 }

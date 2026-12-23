@@ -1,11 +1,15 @@
 
-import { cmp, Content, isAuthActive, envName, canonKey, canonScalarKey, entityIdField, opRequestShape, safeVarName, exampleVarName, listMatchArg, matchExampleItems, litString, entityOps, fact } from '@voxgig/sdkgen'
+import { cmp, Content, canonKey, canonScalarKey, entityIdField, opRequestShape, safeVarName, exampleVarName, listMatchArg, matchExampleItems, litString, entityOps, fact, entityListVar, entityItemsPhrase } from '@voxgig/sdkgen'
 
 import {
   KIT,
   getModelPath,
   nom,
 } from '@voxgig/apidef'
+
+import { quickClient } from './utility_py'
+
+import { LANG } from './Language_py'
 
 
 // A type-correct, executable Python literal for a param: numeric/boolean/
@@ -19,7 +23,7 @@ function pyLit(type: any, placeholder: string = 'example'): string {
   if ('BOOLEAN' === k) return 'True'
   if ('ARRAY' === k) return '[]'
   if ('OBJECT' === k) return '{}'
-  return litString('py', placeholder)
+  return litString(LANG, placeholder)
 }
 
 
@@ -30,20 +34,11 @@ const ReadmeTopQuick = cmp(function ReadmeTopQuick(props: any) {
 
   const exampleEntity = Object.values(entity).find((e: any) => e.active !== false) as any
 
-  const authActive = isAuthActive(model)
+  const showKey = fact(model.main[KIT], 'quick').top.key
+  const showSecret = showKey && fact(model.main[KIT], 'auth').secret
 
-  const svars = fact(model.main[KIT], 'server').filter((v: any) => v.required)
-  const pyServerField = 0 === svars.length ? '' :
-    `\n    "server": {` +
-    svars.map((v: any) => `\n        "${v.name}": "<${v.name}>",`).join('') +
-    `\n    },`
-
-  const apikeyImport = authActive ? `import os\n` : ''
-  const ctor = authActive
-    ? `${model.const.Name}SDK({\n    "apikey": os.environ.get("${envName(model)}_APIKEY"),${fact(model.main[KIT], 'auth').secret ? `\n    "secret": os.environ.get("${envName(model)}_SECRET"),` : ''}${pyServerField}\n})`
-    : ('' === pyServerField
-      ? `${model.const.Name}SDK()`
-      : `${model.const.Name}SDK({${pyServerField}\n})`)
+  const apikeyImport = showKey ? `import os\n` : ''
+  const ctor = quickClient(model, showKey, showSecret)
 
   Content(`\`\`\`python
 ${apikeyImport}from ${model.const.Name.toLowerCase()}_sdk import ${model.const.Name}SDK
@@ -56,16 +51,16 @@ client = ${ctor}
     const eName = nom(exampleEntity, 'Name')
     // Sanitise the local variable name — an entity whose lowercased name is a
     // Python keyword (e.g. `class`) would otherwise emit uncompilable code.
-    const eVar = exampleVarName(eName.toLowerCase(), 'py')
+    const eVar = exampleVarName(eName.toLowerCase(), LANG)
     const opnames = entityOps(exampleEntity)
     const idF = entityIdField(exampleEntity)
 
     let hasCall = false
 
     if (opnames.includes('list')) {
-      Content(`# List all ${eName.toLowerCase()}s (a list of entities, one per record; raises on error)
-${eVar}s = client.${eName}().list(${listMatchArg('py', exampleEntity)})
-for ${eVar} in ${eVar}s:
+      Content(`# List all ${entityItemsPhrase(eName)} (a list of entities, one per record; raises on error)
+${entityListVar(eVar, LANG)} = client.${eName}().list(${listMatchArg(LANG, exampleEntity)})
+for ${eVar} in ${entityListVar(eVar, LANG)}:
     print(${eVar}.data_get())
 `)
       hasCall = true
@@ -77,7 +72,7 @@ for ${eVar} in ${eVar}s:
           (a.name === idF ? 0 : 1) - (b.name === idF ? 0 : 1))
       const loadArg = 0 < loadItems.length
         ? `{${loadItems.map((it: any) =>
-          `${litString('py', it.name)}: ${pyLit(it.type,
+          `${litString(LANG, it.name)}: ${pyLit(it.type,
             it.name === idF ? 'example_id' : 'example_' + it.name)}`).join(', ')}}`
         : ''
       Content(`

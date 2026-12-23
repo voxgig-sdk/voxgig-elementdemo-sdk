@@ -21,12 +21,19 @@ import {
   pointIsGraphql,
   graphqlDirectSkip,
   liveExampleIds,
+  directPoint,
   liveQueryExamples,
   liveEntity,
   liveDirectGetOnly, liveExcludedLines, liveExcludedSummary, LIVE_GETONLY_ENV,
   liveDirectDiscovery,
   fact,
+  stringLiteral,
 } from '@voxgig/sdkgen'
+
+import { LANG } from './Language_py'
+
+
+const lit = (text: any): string => stringLiteral(LANG, String(text))
 
 
 function normalizePathParams(
@@ -101,10 +108,10 @@ const TestDirect = cmp(function TestDirect(props: any) {
   const authActive = isAuthActive(model)
   const authSecret = authActive && fact(model.main[KIT], 'auth').secret
   const apikeyEnvEntry = authActive
-    ? `\n        "${ENVVAR.apikey}": "",${authSecret ? `\n        "${ENVVAR.secret}": "",` : ''}`
+    ? `\n        ${lit(ENVVAR.apikey)}: "",${authSecret ? `\n        ${lit(ENVVAR.secret)}: "",` : ''}`
     : ''
   const apikeyLiveField = authActive
-    ? `\n            "apikey": env.get("${ENVVAR.apikey}"),${authSecret ? `\n            "secret": env.get("${ENVVAR.secret}"),` : ''}`
+    ? `\n            **runner.credential(env.get(${lit(ENVVAR.apikey)})${authSecret ? `, env.get(${lit(ENVVAR.secret)})` : ''}),`
     : ''
 
   // A templated server URL (OpenAPI server variables) makes a LIVE client
@@ -113,12 +120,12 @@ const TestDirect = cmp(function TestDirect(props: any) {
   // environment, the same way the apikey is.
   const svars = fact(model.main[KIT], 'server')
   const serverEnvEntry = svars
-    .map((v: any) => `\n        "${ENVVAR.server[v.name]}": ${JSON.stringify(v.dflt)},`).join('')
+    .map((v: any) => `\n        ${lit(ENVVAR.server[v.name])}: ${JSON.stringify(v.dflt)},`).join('')
   const serverLiveField = 0 === svars.length ? '' :
-    `\n            "server": {` +
+    `\n            "server": {"variable": {` +
     svars.map((v: any) =>
-      `\n                "${v.name}": env.get("${ENVVAR.server[v.name]}"),`).join('') +
-    `\n            },`
+      `\n                ${lit(v.name)}: env.get(${lit(ENVVAR.server[v.name])}),`).join('') +
+    `\n            }},`
 
 
   const opnames = Object.keys(entity.op || {})
@@ -132,7 +139,7 @@ const TestDirect = cmp(function TestDirect(props: any) {
   const loadOp = entity.op?.load
   const listOp = entity.op?.list
 
-  const loadPoint = loadOp?.points?.[0]
+  const loadPoint = directPoint(entity, 'load')
   const loadPath = loadPoint ? normalizePathParams(pointParts(loadPoint), loadPoint?.g?.params || [], loadPoint?.r?.param) + pointSlash(loadPoint) : ''
   const allLoadParams = loadPoint?.g?.params || []
   // Some upstream OpenAPI specs declare a parameter as `in: path` even when
@@ -152,12 +159,12 @@ const TestDirect = cmp(function TestDirect(props: any) {
   const loadParams = allLoadParams.filter((p: any) =>
     _renamedPlaceholders.has(p.n) || _renamedPlaceholders.has(p.or))
 
-  const listPoint = listOp?.points?.[0]
+  const listPoint = directPoint(entity, 'list')
   const listPath = listPoint ? normalizePathParams(pointParts(listPoint), listPoint?.g?.params || [], listPoint?.r?.param) + pointSlash(listPoint) : ''
   const listParams = listPoint?.g?.params || []
 
   const loadLiveQueryLines = liveQueryExamples(loadPoint)
-    .map(([name, ex]) => `            query["${name}"] = ${pyLit(ex)}`)
+    .map(([name, ex]) => `            query[${lit(name)}] = ${pyLit(ex)}`)
     .join('\n')
 
   // Path params with spec-provided examples — when ALL load params have
@@ -166,14 +173,14 @@ const TestDirect = cmp(function TestDirect(props: any) {
     loadParams.length > 0 &&
     loadParams.every((p: any) => undefined !== p.ex && null !== p.ex)
   const loadExampleLines = loadAllHaveExamples
-    ? loadParams.map((p: any) => `            params["${p.n}"] = ${JSON.stringify(p.ex)}`).join('\n')
+    ? loadParams.map((p: any) => `            params[${lit(p.n)}] = ${JSON.stringify(p.ex)}`).join('\n')
     : ''
 
   const entidEnvVar = ENVVAR.entid[entity.name]
 
   const exampleIds = liveExampleIds(entity)
   const listLiveQueryLines = liveQueryExamples(listPoint)
-    .map(([name, ex]) => `            query["${name}"] = ${pyLit(ex)}\n`).join('')
+    .map(([name, ex]) => `            query[${lit(name)}] = ${pyLit(ex)}\n`).join('')
 
   // The *_ENTID key a live test reads a parameter's value from.
   const liveKey = (param: any): string =>
@@ -208,7 +215,7 @@ class Test${entity.Name}Direct:
 
     if (hasList && pointIsGraphql(listPoint)) {
       Content(`    def test_should_direct_list_${entity.name}(self):
-        pytest.skip("${graphqlDirectSkip('list', entity.name)}")
+        pytest.skip(${lit(graphqlDirectSkip('list', entity.name))})
 
 `)
     }
@@ -232,14 +239,14 @@ ${getOnlyKeysBlock(model, entity, 'direct-list-' + entity.name, listLiveIdKeys)}
 ${listLiveQueryLines ? '        if setup["live"]:\n' + listLiveQueryLines : ''}`)
       listParams.forEach((lp: any, i: number) => {
         Content(`        if setup["live"]:
-            params["${lp.n}"] = setup["idmap"].get("${liveKey(lp)}")
+            params[${lit(lp.n)}] = setup["idmap"].get(${lit(liveKey(lp))})
         else:
-            params["${lp.n}"] = "direct0${i + 1}"
+            params[${lit(lp.n)}] = "direct0${i + 1}"
 `)
       })
       Content(`
         result = client.direct({
-            "path": "${listPath}",
+            "path": ${lit(listPath)},
             "method": "GET",
             "params": params,
             "query": query,
@@ -254,6 +261,7 @@ ${listLiveQueryLines ? '        if setup["live"]:\n' + listLiveQueryLines : ''}`
             assert helpers.to_int(result["status"]) == 200
             assert isinstance(result["data"], list)
             assert len(result["data"]) == 2
+            assert result["text"] == setup["body"]
             assert len(setup["calls"]) == 1
 
 `)
@@ -261,7 +269,7 @@ ${listLiveQueryLines ? '        if setup["live"]:\n' + listLiveQueryLines : ''}`
 
     if (hasLoad && pointIsGraphql(loadPoint)) {
       Content(`    def test_should_direct_load_${entity.name}(self):
-        pytest.skip("${graphqlDirectSkip('load', entity.name)}")
+        pytest.skip(${lit(graphqlDirectSkip('load', entity.name))})
 
 `)
     }
@@ -295,9 +303,9 @@ ${loadLiveQueryLines ? loadLiveQueryLines + '\n' : ''}`)
         const listQuery = liveQueryExamples(listPoint)
           .map(([name, ex]) => `${JSON.stringify(name)}: ${pyLit(ex)}`).join(', ')
         Content(`            list_result = client.direct({
-                "path": "${listPath}",
+                "path": ${lit(listPath)},
                 "method": "GET",
-                "params": {${listParams.map((p: any) => `"${p.n}": setup["idmap"].get("${liveKey(p)}")`).join(', ')}},${'' === listQuery ? '' : `
+                "params": {${listParams.map((p: any) => `${lit(p.n)}: setup["idmap"].get(${lit(liveKey(p))})`).join(', ')}},${'' === listQuery ? '' : `
                 "query": {${listQuery}},`}
             })
             if not _live_ok(list_result):
@@ -308,18 +316,18 @@ ${loadLiveQueryLines ? loadLiveQueryLines + '\n' : ''}`)
             if 0 == len(records):
                 runner.live_empty("The account has no ${entity.name} record to load")
             first = records[0] if isinstance(records[0], dict) else {}
-            if first.get("${idField}") is None:
+            if first.get(${lit(idField)}) is None:
                 runner.live_miss(LIVE_STRICT, "Live load blocked: discovery returned no usable identity")
-            params["${idParam}"] = first.get("${idField}")
+            params[${lit(idParam)}] = first.get(${lit(idField)})
 `)
         for (const p of loadParams.filter((p: any) => idParam !== p.n)) {
-          Content(`            params["${p.n}"] = setup["idmap"].get("${liveKey(p)}")
+          Content(`            params[${lit(p.n)}] = setup["idmap"].get(${lit(liveKey(p))})
 `)
         }
       }
       else {
         for (const p of loadParams) {
-          Content(`            params["${p.n}"] = setup["idmap"].get("${liveKey(p)}")
+          Content(`            params[${lit(p.n)}] = setup["idmap"].get(${lit(liveKey(p))})
 `)
         }
       }
@@ -327,13 +335,13 @@ ${loadLiveQueryLines ? loadLiveQueryLines + '\n' : ''}`)
         else:
 `)
       for (let i = 0; i < loadParams.length; i++) {
-        Content(`            params["${loadParams[i].n}"] = "direct0${i + 1}"
+        Content(`            params[${lit(loadParams[i].n)}] = "direct0${i + 1}"
 `)
       }
       Content(`            pass
 
         result = client.direct({
-            "path": "${loadPath}",
+            "path": ${lit(loadPath)},
             "method": "GET",
             "params": params,
             "query": query,
@@ -349,6 +357,7 @@ ${loadLiveQueryLines ? loadLiveQueryLines + '\n' : ''}`)
             assert result["data"] is not None
             if isinstance(result["data"], dict):
                 assert result["data"]["id"] == "direct01"
+            assert result["text"] == setup["body"]
             assert len(setup["calls"]) == 1
 
 `)
@@ -362,11 +371,11 @@ def _${entity.name}_direct_setup(mockres):
     calls = []
 
     env = runner.env_override({
-        "${entidEnvVar}": {},
-        "${ENVVAR.live}": "FALSE",${apikeyEnvEntry}${serverEnvEntry}
+        ${lit(entidEnvVar)}: {},
+        ${lit(ENVVAR.live)}: "FALSE",${apikeyEnvEntry}${serverEnvEntry}
     })
 
-    live = env.get("${ENVVAR.live}") == "TRUE"
+    live = env.get(${lit(ENVVAR.live)}) == "TRUE"
 
     if live:
         # sdk-test-control.json's test.client.options seeds the live
@@ -374,8 +383,8 @@ def _${entity.name}_direct_setup(mockres):
         merged_opts = dict(runner.live_client_options())
         merged_opts.update({${apikeyLiveField}${serverLiveField}
         })
-        client = ${model.const.Name}SDK(merged_opts)
-        idmap = env.get("${entidEnvVar}")
+        client = ${model.const.Name}SDK(runner.at_path(merged_opts))
+        idmap = env.get(${lit(entidEnvVar)})
 ${0 === exampleIds.length ? '' : `        # A path parameter's example stands in for an id *_ENTID does not give.
         idmap = {${exampleIds.map(([key, ex]) => `${JSON.stringify(key)}: ${pyLit(ex)}`).join(', ')},
                  **(idmap if isinstance(idmap, dict) else {})}
@@ -386,28 +395,34 @@ ${0 === exampleIds.length ? '' : `        # A path parameter's example stands in
             "idmap": idmap if isinstance(idmap, dict) else {},
         }
 
+    if mockres is None:
+        mockres = {"id": "direct01"}
+    body = json.dumps(mockres)
+
     def mock_fetch(url, init):
         calls.append({"url": url, "init": init})
         return {
             "status": 200,
             "statusText": "OK",
             "headers": {},
-            "json": lambda: mockres if mockres is not None else {"id": "direct01"},
-            "body": "mock",
+            "json": lambda: mockres,
+            "body": body,
         }, None
 
-    client = ${model.const.Name}SDK({
+    client = ${model.const.Name}SDK(runner.at_path({
+        "auth": {"active": False},
         "base": "http://localhost:8080",
         "system": {
             "fetch": mock_fetch,
         },
-    })
+    }))
 
     return {
         "client": client,
         "calls": calls,
         "live": False,
         "idmap": {},
+        "body": body,
     }
 `)
   })

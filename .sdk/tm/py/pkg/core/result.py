@@ -1,11 +1,22 @@
 # Elementdemo SDK result
 
 from __future__ import annotations
+from typing import Any
 from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
 
 
 class ElementdemoResult:
-    def __init__(self, resmap=None):
+    ok: bool
+    status: int
+    status_text: str
+    headers: dict[str, Any]
+    body: Any
+    text: Any
+    err: Any
+    resdata: Any
+    resmatch: dict[str, Any] | None
+
+    def __init__(self, resmap: dict[str, Any] | None = None) -> None:
         if resmap is None:
             resmap = {}
 
@@ -30,6 +41,8 @@ class ElementdemoResult:
             self.headers = h
 
         self.body = vs.getprop(resmap, "body")
+        # The body verbatim, where the transport read it as text.
+        self.text = vs.getprop(resmap, "text")
 
         self.err = None
         e = vs.getprop(resmap, "err")

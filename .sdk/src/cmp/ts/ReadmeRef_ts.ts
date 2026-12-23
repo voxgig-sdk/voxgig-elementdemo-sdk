@@ -1,6 +1,6 @@
 
-import { cmp, each, Content, canonToType, File, isAuthActive, entityIdField, entityActions, safeVarName, exampleVarName, jsKey, entityOps, bodyNote, listMatchArg, matchExampleItems, requestExampleItems, entityClassName, entityCollection, featureDocs, fact, clientOptions, requiredItems } from '@voxgig/sdkgen'
-import { ReadmeRefFeatures } from '@voxgig/sdkgen'
+import { cmp, each, Content, codecTier, canonToType, File, isAuthActive, entityIdField, entityActions, safeVarName, exampleVarName, entityOps, bodyNote, listMatchArg, matchExampleItems, requestExampleItems, entityClassName, entityCollection, featureDocs, fact, optionDocs, requiredItems } from '@voxgig/sdkgen'
+import { ReadmeRefFeatures, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -8,6 +8,9 @@ import {
 } from '@voxgig/apidef'
 
 import { exampleValue } from './utility_ts'
+import { fileLang } from './fileexample_ts'
+
+import { LANG, jsKey } from './Language_ts'
 
 
 const OP_SIGNATURES: Record<string, { sig: string, returns: string, desc: string }> = {
@@ -65,9 +68,8 @@ Complete API reference for the ${model.Name} ${target.title} SDK.
 
 `)
 
-    const OPTION_KIND: Record<string, string> = { string: 'string', map: 'object', list: 'Feature[]' }
-    const optionRows = clientOptions(model)
-      .map((o: any) => '| `options.' + o.name + '` | `' + OPTION_KIND[o.kind] + '` | ' + o.desc + ' |\n').join('')
+    const listed = 0 === optionDocs(model, [], target).length ? '' :
+      ', listed under [Client options](#client-options)'
 
     Content(`\`\`\`ts
 new ${model.Name}SDK(options?: object)
@@ -79,9 +81,10 @@ Create a new SDK client instance.
 
 | Name | Type | Description |
 | --- | --- | --- |
-| \`options\` | \`object\` | SDK configuration options. |
-${optionRows}
+| \`options\` | \`object\` | SDK configuration options${listed}. |
 `)
+
+    ReadmeRefServers({ target })
 
 
     Content(`
@@ -125,7 +128,7 @@ Create a new \`${ent.Name}\` entity instance.
 
 | Name | Type | Description |
 | --- | --- | --- |
-| \`data\` | \`object\` | Initial entity data. |
+| \`data\` | \`object\` | Entity option \`active\`; any other member starts the entity's match, such as a parent path parameter. |
 
 **Returns:** \`${entityClassName(ent, entityCollection(model))}\` instance.
 
@@ -162,7 +165,7 @@ Make a direct HTTP request to any API endpoint.
 | \`fetchargs.ctrl\` | \`object\` | Control options (e.g. \`{ explain: true }\`). |
 | \`fetchargs.ctrl.signal\` | \`AbortSignal\` | Aborts the request in flight: \`ok\` is then \`false\` and \`err.code\` is \`request_aborted\`. |
 
-**Returns:** \`Promise<{ ok, status, headers, data }>\`. On a failure
+**Returns:** \`Promise<{ ok, status, headers, data, text }>\`. On a failure
 \`ok\` is \`false\` and \`err\` holds the error.
 
 #### \`prepare(fetchargs?: object)\`
@@ -197,7 +200,7 @@ as \`callopts.signal\`, and ends when it aborts.
       // Model-driven id key: null when this entity has no id-like field, in
       // which case load/remove match on no argument and update omits the id.
       const idF = entityIdField(ent)
-      const eVar = exampleVarName(ent.name, target.name)
+      const eVar = exampleVarName(ent.name, LANG)
 
       Content(`
 ---
@@ -229,7 +232,7 @@ const ${eVar} = client.${ent.Name}()
         each(fields, (field: any) => {
           const req = field.r ? 'Yes' : 'No'
           const desc = fact(model.main[KIT], 'field')[ent.name]?.[field.n]?.desc.cell ?? ''
-          Content(`| \`${field.n}\` | \`${canonToType(field.t, 'ts').replace(/\|/g, '\\|')}\` | ${req} | ${desc} |
+          Content(`| \`${field.n}\` | \`${canonToType(field.t, LANG).replace(/\|/g, '\\|')}\` | ${req} | ${desc} |
 `)
         })
 
@@ -336,7 +339,7 @@ const result = await client.${ent.Name}().${opname}(${arg})
           }
           else if ('list' === opname) {
             Content(`\`\`\`ts
-const results = await client.${ent.Name}().${opname}(${listMatchArg('ts', ent)})
+const results = await client.${ent.Name}().${opname}(${listMatchArg(LANG, ent)})
 \`\`\`
 
 `)
@@ -382,14 +385,19 @@ ${updateLines}  // ${'patch' === opname ? 'Only the fields to change' : 'Fields 
 
           if ('create' === opname || 'update' === opname || 'patch' === opname) {
             const note = bodyNote(ent.op[opname], {
+              tier: codecTier(target),
+              feature: featureDocs(model, target).some((f: any) => 'binary' === f.name),
               values: 'a `Buffer`, `Uint8Array`, `ArrayBuffer`, `Blob`, stream or string',
               once: 'a stream',
+              source: 'a source made by `client.binary.bytes(data, { name, type })`, a `Blob` or a `File`',
             })
             if ('' !== note) Content(note)
           }
         })
       }
 
+
+      ReadmeRefFiles({ target, entity: ent, lang: fileLang(model, ent, target) })
 
       // Common methods
       Content(`### Common Methods
@@ -419,6 +427,9 @@ Return a copy of the entity options.
 
 `)
     })
+
+
+    ReadmeRefOptions({ target })
 
 
     // Features section

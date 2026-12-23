@@ -1,18 +1,15 @@
 # Elementdemo SDK utility: feature_init
 
-from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
+from __future__ import annotations
+from typing import TYPE_CHECKING, Any
+
+from projectname_sdk.utility.option import feature_options
+
+if TYPE_CHECKING:
+    from projectname_sdk.core.context import ElementdemoContext
 
 
-def feature_init_util(ctx, f):
-    fname = f.get_name()
-    fopts = {}
-
-    if ctx.options is not None:
-        feature_opts = vs.getprop(ctx.options, "feature")
-        if isinstance(feature_opts, dict):
-            fo = vs.getprop(feature_opts, fname)
-            if isinstance(fo, dict):
-                fopts = fo
-
+def feature_init_util(ctx: ElementdemoContext, f: Any) -> None:
+    fopts = feature_options(ctx, f.get_name())
     if fopts.get("active") is True:
         f.init(ctx, fopts)

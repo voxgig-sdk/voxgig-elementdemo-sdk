@@ -10,27 +10,34 @@ exports.runDefinitionPoint = runDefinitionPoint;
 exports.recordsOf = recordsOf;
 exports.recordOf = recordOf;
 const strict_1 = __importDefault(require("node:assert/strict"));
+const index_1 = require("./utility/index");
 const KEY = 'definition-test-key';
+const SECRET = 'definition-test-secret';
 const BASE = 'http://definition.test';
 const RAW_TEXT = 'definition-test-body';
 const RAW_BYTES = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0xff]);
-async function runDefinitionPoint(SDK, point) {
+async function runDefinitionPoint(SDK, point, place = (opts) => opts) {
     const sent = [];
     const body = null == point.sample ? null : JSON.stringify(point.sample);
-    const client = new SDK({
-        apikey: KEY,
+    const reads = null != point.slot && 'load' === point.op;
+    const client = new SDK(place({
+        ...(0, index_1.credential)(KEY, SECRET),
         base: BASE,
+        ...(null == point.slot ? {} : { params: slotQuery(point) }),
         feature: { test: { active: false } },
         system: {
             fetch: async (url, init) => {
                 sent.push({ url: new URL(String(url)), init: init || {} });
+                if (reads) {
+                    return new Response(204 === point.status ? null : RAW_BYTES, { status: point.status, headers: { 'content-type': byteMedia(point) } });
+                }
                 return new Response(204 === point.status ? null : body, {
                     status: point.status,
                     headers: { 'content-type': 'application/json' },
                 });
             },
         },
-    });
+    }));
     const input = { ...point.select };
     for (const arg of point.args)
         input[arg.name] = arg.value;
@@ -45,7 +52,9 @@ async function runDefinitionPoint(SDK, point) {
     let result;
     let error;
     try {
-        result = await client[point.accessor]()[point.op](input);
+        const entity = client[point.accessor]();
+        result = null == point.slot ? await entity[point.op](input) :
+            await throughSlot(client, entity, point, input);
     }
     catch (err) {
         error = err;
@@ -74,7 +83,8 @@ async function runDefinitionPoint(SDK, point) {
     for (const q of point.queryArgs || []) {
         (0, strict_1.default)(url.searchParams.has(q.wire), 'query parameter not sent: ' + q.wire);
     }
-    // From the apikey alone, placed as the definition's security scheme says.
+    // The scheme's credential, with Basic's password, placed as the definition's
+    // security scheme says.
     if (null != point.auth && 0 < point.auth.length) {
         const headers = new Headers(init.headers);
         (0, strict_1.default)(point.auth.some((set) => set.every((c) => placed(c, headers, url))), 'credential not sent as the definition declares it: ' + JSON.stringify(point.auth));
@@ -146,6 +156,11 @@ async function runDefinitionPoint(SDK, point) {
     if (null != error) {
         throw error;
     }
+    // A byte answer is no record: its bytes come back as the server sent them.
+    if (reads) {
+        strict_1.default.deepEqual(bytesOf(result), RAW_BYTES, 'bytes not read as answered');
+        return;
+    }
     if (null == point.sample) {
         return;
     }
@@ -164,6 +179,23 @@ async function runDefinitionPoint(SDK, point) {
             strict_1.default.equal(result?.data?.()?.[point.idField], record[point.idField], 'the entity does not hold the record the definition example returns');
         }
     }
+}
+// A point that answers bytes is refused by its operation and moved through
+// the slot's handle, the arguments on the entity.
+async function throughSlot(client, entity, point, input) {
+    const match = Object.fromEntries(Object.entries(input).filter(([key]) => !key.startsWith('$')));
+    entity.data(match);
+    entity.match(match);
+    const handle = entity.binary('' === point.slot ? undefined : point.slot);
+    return 'load' === point.op ? handle.bytes() :
+        handle.put(client.binary.bytes(input.$body, { type: point.rawBody?.media[0] }));
+}
+// A slot handle takes no argument, so its query is the client's default.
+function slotQuery(point) {
+    return Object.fromEntries((point.queryArgs || []).map((q) => [q.name, point.select[q.name]]));
+}
+function byteMedia(point) {
+    return (point.responseMedia || []).find((type) => !type.includes('*')) ?? 'application/octet-stream';
 }
 function rawSample(point) {
     return point.rawBody?.text ? RAW_TEXT : RAW_BYTES;
@@ -199,10 +231,10 @@ function placed(cred, headers, url) {
         return false;
     }
     const [kind, token] = value.split(' ');
-    // The client carries no secret, so the password must be empty.
+    // The password is the secret the client was given.
     if ('basic' === cred.scheme) {
         return 'basic' === String(kind).toLowerCase() &&
-            Buffer.from(String(token), 'base64').toString('utf8') === KEY + ':';
+            Buffer.from(String(token), 'base64').toString('utf8') === KEY + ':' + SECRET;
     }
     if ('bearer' === cred.scheme) {
         return 'bearer' === String(kind).toLowerCase() && KEY === token;

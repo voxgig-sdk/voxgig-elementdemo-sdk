@@ -1,10 +1,27 @@
 # Elementdemo SDK spec
 
 from __future__ import annotations
+from typing import Any
 
 
 class ElementdemoSpec:
-    def __init__(self, specmap=None):
+    parts: list[Any]
+    headers: dict[str, Any]
+    alias: dict[str, Any]
+    base: str
+    prefix: str
+    suffix: str
+    params: dict[str, Any]
+    query: dict[str, Any]
+    step: str
+    method: str | None
+    body: Any
+    url: str
+    path: str
+    authquery: list[str]
+    followed: bool
+
+    def __init__(self, specmap: dict[str, Any] | None = None) -> None:
         if specmap is None:
             specmap = {}
 
@@ -24,3 +41,5 @@ class ElementdemoSpec:
         # The query parameters prepare_auth placed: the credential, which the
         # request sends and the entity's match leaves out.
         self.authquery = specmap.get("authquery", [])
+        # Whether the path is a followed link's, not the route's.
+        self.followed = specmap.get("followed", False)

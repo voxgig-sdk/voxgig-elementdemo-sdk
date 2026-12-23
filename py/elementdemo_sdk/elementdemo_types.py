@@ -89,6 +89,20 @@ class ElementRemoveMatch(TypedDict):
     id: str
 
 
+class ElementMatch(TypedDict, total=False):
+    block: str
+    discovered: int
+    group: int
+    id: str
+    mass: float
+    name: str
+    number: int
+    period: int
+    phase: str
+    series_id: str
+    symbol: str
+
+
 class GroupRequired(TypedDict):
     cas: str
     id: str
@@ -104,6 +118,13 @@ class GroupLoadMatch(TypedDict):
 
 
 class GroupListMatch(TypedDict, total=False):
+    cas: str
+    id: str
+    name: str
+    number: int
+
+
+class GroupMatch(TypedDict, total=False):
     cas: str
     id: str
     name: str
@@ -172,6 +193,19 @@ class IsotopeRemoveMatch(TypedDict):
     id: str
 
 
+class IsotopeMatch(TypedDict, total=False):
+    abundance: float
+    element_id: str
+    halflife: str
+    id: str
+    mass: float
+    mass_number: int
+    mode: str
+    name: str
+    product: str
+    stable: bool
+
+
 class Series(TypedDict):
     color: str
     description: str
@@ -184,6 +218,13 @@ class SeriesLoadMatch(TypedDict):
 
 
 class SeriesListMatch(TypedDict, total=False):
+    color: str
+    description: str
+    id: str
+    name: str
+
+
+class SeriesMatch(TypedDict, total=False):
     color: str
     description: str
     id: str

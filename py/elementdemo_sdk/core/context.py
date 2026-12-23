@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 import random
+from typing import Any, overload
 
 from elementdemo_sdk.utility.voxgig_struct import voxgig_struct as vs
 from elementdemo_sdk.core.control import ElementdemoControl
@@ -13,10 +14,82 @@ from elementdemo_sdk.core.error import ElementdemoError
 from elementdemo_sdk.core.helpers import get_ctx_prop, to_map
 
 
+class _OpMap:
+    # An operation's map, made when first read: an entity's context, made
+    # for every listed record, reads none of them.
+    def __set_name__(self, owner: type, name: str) -> None:
+        self.held = "_" + name
+
+    @overload
+    def __get__(self, ctx: None, owner: type | None = None) -> _OpMap: ...
+
+    @overload
+    def __get__(self, ctx: object, owner: type | None = None) -> dict[str, Any]: ...
+
+    def __get__(self, ctx: object | None, owner: type | None = None) -> _OpMap | dict[str, Any]:
+        if ctx is None:
+            return self
+        val: dict[str, Any] | None = getattr(ctx, self.held)
+        if val is None:
+            val = {}
+            setattr(ctx, self.held, val)
+        return val
+
+    def __set__(self, ctx: object, val: dict[str, Any] | None) -> None:
+        setattr(ctx, self.held, val)
+
+
 class ElementdemoContext:
-    def __init__(self, ctxmap=None, basectx=None):
+    out = _OpMap()
+    data = _OpMap()
+    reqdata = _OpMap()
+    match = _OpMap()
+    reqmatch = _OpMap()
+
+    id: str
+    unexpected_fired: bool
+    client: Any
+    utility: Any
+    ctrl: ElementdemoControl
+    meta: dict[str, Any]
+    config: dict[str, Any] | None
+    entopts: dict[str, Any] | None
+    optable: list[Any] | None
+    cleancfg: dict[str, Any] | None
+    entity: Any
+    shared: dict[str, Any] | None
+    opmap: dict[str, ElementdemoOperation]
+    sources: dict[str, Any] | None
+    point: dict[str, Any] | None
+    spec: ElementdemoSpec | None
+    result: ElementdemoResult | None
+    response: ElementdemoResponse | None
+    op: ElementdemoOperation
+
+    _options: dict[str, Any] | None = None
+    _fixed: bool = False
+
+    @property
+    def options(self) -> dict[str, Any] | None:
+        """A built client's root context holds a copy of its options and takes
+        no other map. The client reads its option table, so a write into this
+        one changes no request."""
+        return self._options
+
+    @options.setter
+    def options(self, value: dict[str, Any] | None) -> None:
+        if self._fixed:
+            raise AttributeError("the client's options are fixed at construction: "
+                                 "build another client for other options")
+        self._options = value
+
+    def fix_options(self) -> None:
+        self._fixed = True
+
+    def __init__(self, ctxmap: dict[str, Any] | None = None,
+                 basectx: ElementdemoContext | None = None) -> None:
         self.id = "C" + str(random.randint(10000000, 99999999))
-        self.out = {}
+        self.out = None
         # Set by make_error as it fires PreUnexpected, which fires once per
         # operation.
         self.unexpected_fired = False
@@ -54,8 +127,18 @@ class ElementdemoContext:
                 self.ctrl.explain = ctrl_raw["explain"]
             if ctrl_raw.get("actor") is not None:
                 self.ctrl.actor = ctrl_raw["actor"]
+            if isinstance(ctrl_raw.get("accept"), str):
+                self.ctrl.accept = ctrl_raw["accept"]
+            if isinstance(ctrl_raw.get("headers"), dict):
+                self.ctrl.headers = ctrl_raw["headers"]
             if isinstance(ctrl_raw.get("paging"), dict):
                 self.ctrl.paging = ctrl_raw["paging"]
+            if isinstance(ctrl_raw.get("transfer"), dict):
+                self.ctrl.transfer = ctrl_raw["transfer"]
+            if callable(ctrl_raw.get("progress")):
+                self.ctrl.progress = ctrl_raw["progress"]
+            if ctrl_raw.get("signal") is not None:
+                self.ctrl.signal = ctrl_raw["signal"]
         elif (basectx is not None and basectx.ctrl is not None
               and get_ctx_prop(ctxmap, "opname") is None):
             self.ctrl = basectx.ctrl
@@ -95,6 +178,14 @@ class ElementdemoContext:
         else:
             self.options = None
 
+        # The option table make_options builds; read it through utility/option.
+        ot = get_ctx_prop(ctxmap, "optable")
+        self.optable = ot if ot is not None else getattr(basectx, "optable", None)
+
+        # The clean registry, beside the options rather than in them.
+        cc = get_ctx_prop(ctxmap, "cleancfg")
+        self.cleancfg = cc if cc is not None else getattr(basectx, "cleancfg", None)
+
         # Entity
         e = get_ctx_prop(ctxmap, "entity")
         if e is not None:
@@ -117,18 +208,23 @@ class ElementdemoContext:
         om = get_ctx_prop(ctxmap, "opmap")
         if isinstance(om, dict):
             self.opmap = om
-        elif basectx is not None:
+        elif basectx is not None and basectx.opmap is not None:
             self.opmap = basectx.opmap
         else:
-            self.opmap = None
-        if self.opmap is None:
             self.opmap = {}
 
         # Data
-        self.data = to_map(get_ctx_prop(ctxmap, "data")) or {}
-        self.reqdata = to_map(get_ctx_prop(ctxmap, "reqdata")) or {}
-        self.match = to_map(get_ctx_prop(ctxmap, "match")) or {}
-        self.reqmatch = to_map(get_ctx_prop(ctxmap, "reqmatch")) or {}
+        self.data = to_map(get_ctx_prop(ctxmap, "data")) or None
+        self.reqdata = to_map(get_ctx_prop(ctxmap, "reqdata")) or None
+        self.match = to_map(get_ctx_prop(ctxmap, "match")) or None
+        self.reqmatch = to_map(get_ctx_prop(ctxmap, "reqmatch")) or None
+
+        # The values of the point's binary fields, lifted out of reqdata;
+        # None until the lift has run.
+        self.sources = None
+
+        # A binary handle's transfer: the control's own record, counted in place.
+        self.transfer = getattr(self.ctrl, "transfer", None)
 
         # Point
         pt = get_ctx_prop(ctxmap, "point")
@@ -170,7 +266,7 @@ class ElementdemoContext:
         opname = get_ctx_prop(ctxmap, "opname") or ""
         self.op = self.resolve_op(opname)
 
-    def resolve_op(self, opname):
+    def resolve_op(self, opname: str) -> ElementdemoOperation:
         # Cache key is `<entity>:<opname>` so two entities with the same op
         # (e.g. both have a "list") get distinct cached Operations. Keying
         # on opname alone caused the first-resolved entity's points to be
@@ -208,12 +304,12 @@ class ElementdemoContext:
         # Every request racing to build this Operation gets the one stored first.
         return self.opmap.setdefault(cache_key, op)
 
-    def make_error(self, code, msg):
+    def make_error(self, code: str, msg: str) -> ElementdemoError:
         return ElementdemoError(code, msg, self)
 
     # The serialised context leaves the pipeline (a logger, an error dump),
     # so it is cleaned; the live fields stay raw for the pipeline's own use.
-    def to_json(self):
+    def to_json(self) -> Any:
         record = {
             "id": self.id,
             "op": self.op,
@@ -225,5 +321,5 @@ class ElementdemoContext:
         clean = getattr(self.utility, "clean", None) if self.utility is not None else None
         return clean(self, record) if callable(clean) else record
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         return self.__class__.__name__ + "(" + repr(self.to_json()) + ")"

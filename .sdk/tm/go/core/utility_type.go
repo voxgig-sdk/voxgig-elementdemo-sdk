@@ -20,7 +20,7 @@ type Utility struct {
 	MakePoint         func(ctx *Context) (map[string]any, error)
 	MakeSpec          func(ctx *Context) (*Spec, error)
 	MakeUrl           func(ctx *Context) (string, error)
-	Param             func(ctx *Context, paramdef any) any
+	Param             func(ctx *Context, paramdef *ParamDef) any
 	PrepareAuth       func(ctx *Context) (*Spec, error)
 	PrepareBody       func(ctx *Context) any
 	PrepareHeaders    func(ctx *Context) map[string]any
@@ -35,6 +35,11 @@ type Utility struct {
 	ResultHeaders     func(ctx *Context) *Result
 	TransformRequest  func(ctx *Context) any
 	TransformResponse func(ctx *Context) any
+	// The client's Prepare reaches it here: this package cannot import utility.
+	DirectParams func(ctx *Context, path string, params map[string]any) map[string]any
+	// The body codecs this SDK was generated with, from the generated codec index.
+	Codec             Codec
+	MultipartBoundary func(ctx *Context) string
 	Custom            map[string]any
 }
 

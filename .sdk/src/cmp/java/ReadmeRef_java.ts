@@ -1,6 +1,6 @@
 
-import { cmp, each, Content, canonToType, canonKey, File, isAuthActive, entityIdField, entityOps, bodyNote, javaMap, javaMapOf, matchExampleItems, javaMapItems, requestExampleItems, featureDocs, fact, clientOptions, requiredItems } from '@voxgig/sdkgen'
-import { ReadmeRefFeatures } from '@voxgig/sdkgen'
+import { cmp, each, Content, codecTier, canonToType, canonKey, File, isAuthActive, entityIdField, entityOps, bodyNote, matchExampleItems, requestExampleItems, featureDocs, fact, optionDocs, requiredItems } from '@voxgig/sdkgen'
+import { ReadmeRefFeatures, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -8,6 +8,9 @@ import {
 } from '@voxgig/apidef'
 
 import { javaVarName, javaListMatch, javaLit } from './utility_java'
+import { fileLang } from './fileexample_java'
+
+import { LANG, javaMap, javaMapItems, javaMapOf } from './Language_java'
 
 
 // Type names come from the shared canonToType 'java' column (single source of truth).
@@ -72,9 +75,8 @@ Complete API reference for the ${model.Name} ${target.title} SDK.
 
 `)
 
-    const OPTION_KIND: Record<string, string> = { string: 'String', map: 'Map', list: 'List' }
-    const optionRows = clientOptions(model)
-      .map((o: any) => '| `options["' + o.name + '"]` | `' + OPTION_KIND[o.kind] + '` | ' + o.desc + ' |\n').join('')
+    const listed = 0 === optionDocs(model, [], target).length ? '' :
+      ', listed under [Client options](#client-options)'
 
     Content(`\`\`\`java
 ${SDK} client = new ${SDK}(options);
@@ -86,9 +88,10 @@ Create a new SDK client instance. \`options\` is a \`Map<String, Object>\`.
 
 | Name | Type | Description |
 | --- | --- | --- |
-| \`options\` | \`Map\` | SDK configuration options. |
-${optionRows}
+| \`options\` | \`Map\` | SDK configuration options${listed}. |
 `)
+
+    ReadmeRefServers({ target })
 
 
     Content(`
@@ -118,13 +121,14 @@ ${SDK} client = ${SDK}.testSDK(null, null);
       Content(`#### \`${javaVarName(ent.name)}(entopts)\`
 
 Create a new \`${ent.Name}\` entity instance (returns \`SdkEntity\`). Pass
-\`null\` for no initial options.
+\`null\` for none. Its \`active\` member is an entity option; any other member starts the
+entity's match, such as a parent path parameter.
 
 `)
     })
 
 
-    Content(`#### \`optionsMap() -> Map\`
+    Content(`#### \`options() -> Map\`
 
 Return a deep copy of the current SDK options.
 
@@ -135,7 +139,7 @@ Return a copy of the SDK utility object.
 #### \`direct(fetchargs) -> Map\`
 
 Make a direct HTTP request to any API endpoint. Returns a result
-\`Map<String, Object>\` with \`ok\`, \`status\`, \`headers\`, and \`data\` (or
+\`Map<String, Object>\` with \`ok\`, \`status\`, \`headers\`, \`data\`, and \`text\` (or
 \`err\` on failure). This escape hatch never raises — branch on
 \`result.get("ok")\`.
 
@@ -199,7 +203,7 @@ SdkEntity ${eVar} = client.${accessor}(null);
         each(fields, (field: any) => {
           const req = field.r ? 'Yes' : 'No'
           const desc = fact(model.main[KIT], 'field')[ent.name]?.[field.n]?.desc.cell ?? ''
-          Content(`| \`${field.n}\` | \`${canonToType(field.t, 'java').replace(/\|/g, '\\|')}\` | ${req} | ${desc} |
+          Content(`| \`${field.n}\` | \`${canonToType(field.t, LANG).replace(/\|/g, '\\|')}\` | ${req} | ${desc} |
 `)
         })
 
@@ -288,7 +292,7 @@ Object result = client.${accessor}(null).create(${createMap.open}
 `)
             createItems.map((it: any, i: number) => {
               const comma = i < createItems.length - 1 ? ',' : ''
-              Content(`    ${createMap.pair(`${JSON.stringify(it.name)}, ${javaLit(it.type, 'example_' + it.name)}`)}${comma}  // ${canonToType(it.type, 'java')}
+              Content(`    ${createMap.pair(`${JSON.stringify(it.name)}, ${javaLit(it.type, 'example_' + it.name)}`)}${comma}  // ${canonToType(it.type, LANG)}
 `)
             })
             Content(`), null);
@@ -318,14 +322,19 @@ ${updateLines}), null);
 
           if ('create' === opname || 'update' === opname || 'patch' === opname) {
             const note = bodyNote(ent.op[opname], {
+              tier: codecTier(target),
               values: 'a `byte[]`, a `String` or an `InputStream`',
               once: 'an `InputStream`',
+              source: 'a source made by `client.binary.bytes(data, name, type)`',
+              feature: featureDocs(model, target).some((f: any) => 'binary' === f.name),
             })
             if ('' !== note) Content(note)
           }
         })
       }
 
+
+      ReadmeRefFiles({ target, entity: ent, lang: fileLang(model, ent, target) })
 
       // Common methods
       Content(`### Common Methods
@@ -348,6 +357,9 @@ Return the entity name.
 
 `)
     })
+
+
+    ReadmeRefOptions({ target })
 
 
     // Features section

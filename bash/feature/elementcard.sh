@@ -4,9 +4,12 @@
 # mass) as an ASCII periodic-table tile. Shape-triggered, not entity-bound:
 # any single-record result with those four fields gets a card.
 #
-#   ELEMENTDEMO_ELEMENTCARD_ACTIVE=1   switch on
-#   ELEMENTDEMO_ELEMENTCARD_PRINT=1    also print each card (stderr, so
-#                                     stdout stays clean JSON)
+#   ELEMENTDEMO_FEATURE_ELEMENTCARD_ACTIVE=1   switch on
+#   ELEMENTDEMO_FEATURE_ELEMENTCARD_PRINT=1    also print each card (stderr,
+#                                             so stdout stays clean JSON)
+#
+# Both are read through the option table, as feature.elementcard.active
+# and feature.elementcard.print.
 #
 # State mirrors the other targets' client._elementcard record:
 # ELEMENTDEMO_ELEMENTCARD_COUNT and ELEMENTDEMO_ELEMENTCARD_LAST.
@@ -59,8 +62,7 @@ elementdemo_feature_elementcard_PreResult() {
   ELEMENTDEMO_ELEMENTCARD_LAST=$(elementdemo_elementcard_render "$RESULT_BODY")
   ELEMENTDEMO_ELEMENTCARD_COUNT=$((ELEMENTDEMO_ELEMENTCARD_COUNT + 1))
 
-  if [ "1" = "${ELEMENTDEMO_ELEMENTCARD_PRINT:-}" ] \
-    || [ "true" = "${ELEMENTDEMO_ELEMENTCARD_PRINT:-}" ]; then
+  if _elementdemo_truthy "$(_elementdemo_option feature.elementcard.print)"; then
     printf '%s\n' "$ELEMENTDEMO_ELEMENTCARD_LAST" >&2
   fi
 }

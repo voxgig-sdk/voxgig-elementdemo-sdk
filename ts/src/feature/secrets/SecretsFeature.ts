@@ -1,6 +1,13 @@
 import type { Context, FeatureOptions } from '../../types'
 
 import { BaseFeature } from '../base/BaseFeature'
+import { fetcher, getOnlyRefusal } from '../../utility/FetcherUtility'
+import { cancelBody } from '../../utility/TransferUtility'
+import {
+  OPTION, authScheme, configOption, featurePath, option, slotId, slotOption,
+} from '../../utility/OptionUtility'
+import { cookieKeep } from '../../utility/PrepareHeadersUtility'
+import { escurl } from '../../utility/StructUtility'
 import { Sekreto, envkey } from './sekreto'
 // The plugin DEFINITIONS the model selected for this feature, emitted by
 // Config generically from the catalogue's active `plugin.def` entries.
@@ -11,6 +18,33 @@ import { FEATURE_PLUGINS } from '../../Config'
 
 
 const REDIRECT_MAX = 5
+
+const GRANT_CLIENT = 'client_credentials'
+
+// An env store holds these as CLIENT_ID and CLIENT_SECRET.
+const CLIENT_ID = 'client.id'
+const CLIENT_SECRET = 'client.secret'
+
+
+// Renewed a minute early, as sekreto renews its own tokens, and never within
+// a second of the purchase. A response without expires_in sets no expiry.
+function expiry(expires: any): number | undefined {
+  const seconds = Number(expires)
+  return 0 < seconds ? Date.now() + Math.max(seconds - 60, 1) * 1000 : undefined
+}
+
+
+// The form codec ships only with a model whose points send a form body, and
+// the grant is chosen at run time, so its serialisation is repeated here.
+function formPart(value: string): string {
+  let out = ''
+  for (const byte of new TextEncoder().encode(value)) {
+    const ch = String.fromCharCode(byte)
+    out += /[A-Za-z0-9*\-._]/.test(ch) ? ch : 0x20 === byte ? '+' :
+      '%' + byte.toString(16).toUpperCase().padStart(2, '0')
+  }
+  return out
+}
 
 
 // The next URL of a redirect that keeps its method, when that URL is on the
@@ -39,6 +73,19 @@ function moved(url: string, at: string, res: any): string | undefined {
 }
 
 
+// The URL with the credential's pair in its query, as makeUrl writes one,
+// holding the token in place of the one the API refused.
+function requery(url: string, name: string, token: string): string {
+  const key = escurl(name)
+  const at = url.indexOf('?')
+  const pairs = at < 0 ? [] : url.slice(at + 1).split('&')
+  const first = pairs.findIndex((pair) => key === pair.split('=')[0])
+  const kept = pairs.filter((pair) => key !== pair.split('=')[0])
+  kept.splice(first < 0 ? kept.length : first, 0, key + '=' + escurl(token))
+  return (at < 0 ? url : url.slice(0, at)) + '?' + kept.join('&')
+}
+
+
 class SecretsFeature extends BaseFeature {
   version = '0.1.0'
   name = 'secrets'
@@ -46,37 +93,50 @@ class SecretsFeature extends BaseFeature {
   _client: any
   _declared: boolean = false
   _basic: boolean = false
+  _where: string = 'header'
+  _credname: string = 'Authorization'
   _sekreto?: Sekreto
-  _secretname: string = 'apikey'
+  _secretname: string = ''
   _resolving?: Promise<void>
   _cache: boolean = true
 
   _exchange: any = null
   _refresh?: string
+  _clientid?: string
+  _clientsecret?: string
   _buying?: Promise<string>
+  _cred?: string
+  _renewat?: number
 
 
   init(ctx: Context, fopts: FeatureOptions): void {
     const client = ctx.client
-    const options = ctx.options
 
     this._client = client
 
-    // What PrepareAuth was generated from: the config declares auth only
-    // where it places a credential, and Basic only where it composes one.
-    const declared = ctx.config?.options?.auth
-    this._declared = null != declared
-    this._basic = true === declared?.basic
+    // What PrepareAuth places: the config declares auth only where it places
+    // a credential, and the client's scheme gives its kind and placement.
+    const scheme = authScheme(ctx)
+    this._declared = null != configOption(ctx, OPTION.auth)
+    this._basic = 'basic' === scheme?.kind
+    const where = scheme?.auth?.in
+    this._where = 'query' === where || 'cookie' === where ? where : 'header'
+    const credname = configOption(ctx, OPTION['auth.name'])
+    this._credname = 'string' === typeof credname && '' !== credname ? credname : 'Authorization'
 
+    // The provider chain is asked for the credential by its option's id.
     this._secretname = 'string' === typeof (fopts as any).name &&
-      '' !== (fopts as any).name ? (fopts as any).name : 'apikey'
+      '' !== (fopts as any).name ? (fopts as any).name : slotId(scheme) ?? ''
 
     const xopts = (fopts as any).exchange
     this._exchange = (null != xopts && true === xopts.active) ? {
+      grant: GRANT_CLIENT === xopts.grant ? GRANT_CLIENT : 'refresh_token',
       path: 'string' === typeof xopts.path ? xopts.path : 'auth/token',
+      url: 'string' === typeof xopts.url ? xopts.url : '',
       method: 'string' === typeof xopts.method ? xopts.method : 'POST',
       request: 'string' === typeof xopts.request ? xopts.request : 'refresh_token',
       response: 'string' === typeof xopts.response ? xopts.response : 'access_token',
+      scope: 'string' === typeof xopts.scope ? xopts.scope : '',
       statuses: Array.isArray(xopts.statuses) ? xopts.statuses : [401],
       retries: 'number' === typeof xopts.retries ? xopts.retries : 1,
       redirect: 'same-origin' === xopts.redirect ? 'same-origin' : 'refuse',
@@ -84,17 +144,27 @@ class SecretsFeature extends BaseFeature {
 
     const providers: any[] = []
 
-    const explicit = null == this._exchange ?
-      options.apikey :
-      (null == xopts ? undefined : xopts.refresh)
+    const given: Record<string, string> = {}
+    const give = (name: string, value: any) => {
+      if ('string' === typeof value && '' !== value) {
+        this._register(value)
+        given[envkey(name)] = value
+      }
+    }
 
-    if ('string' === typeof explicit && '' !== explicit) {
-      this._register(explicit)
-      providers.push({
-        kind: 'memory',
-        name: 'options',
-        values: { [envkey(this._secretname)]: explicit },
-      })
+    if (null == this._exchange) {
+      give(this._secretname, slotOption(ctx, scheme))
+    }
+    else if (GRANT_CLIENT === this._exchange.grant) {
+      give(CLIENT_ID, xopts.clientid)
+      give(CLIENT_SECRET, xopts.clientsecret)
+    }
+    else {
+      give(this._secretname, xopts.refresh)
+    }
+
+    if (0 < Object.keys(given).length) {
+      providers.push({ kind: 'memory', name: 'options', values: given })
     }
 
     for (const p of ((fopts as any).providers || [])) {
@@ -107,6 +177,9 @@ class SecretsFeature extends BaseFeature {
       providers,
       plugins: FEATURE_PLUGINS[this.name] || [],
       cache: this._cache,
+      // A vault provider's own requests meet the GET-only guard too.
+      refuse: (method: string, url: string) =>
+        getOnlyRefusal(this._client._rootctx, url, { method }),
     })
 
     ;(client as any)._secrets = this
@@ -128,9 +201,15 @@ class SecretsFeature extends BaseFeature {
   }
 
 
-  // PrepareAuth's decision: auth the config declares, not suppressed by `auth: null`.
+  // prepareAuth places this, so the options keep only what the caller set.
+  credential(): string | undefined {
+    return this._cred
+  }
+
+
+  // PrepareAuth's decision: auth the config declares, not switched off by the caller.
   _authon(): boolean {
-    return this._declared && null != this._client._options.auth
+    return this._declared && false !== option(this._client._rootctx, OPTION['auth.active'])
   }
 
 
@@ -164,7 +243,8 @@ class SecretsFeature extends BaseFeature {
       this._resolving = inflight
     }
 
-    return this._resolving
+    const resolving = this._resolving as Promise<void>
+    return this._expired() ? resolving.then(() => this._renew()) : resolving
   }
 
 
@@ -176,36 +256,70 @@ class SecretsFeature extends BaseFeature {
       return false
     }
 
+    if (null != this._exchange && GRANT_CLIENT === this._exchange.grant) {
+      this._clientid = await this._secret(CLIENT_ID)
+      this._clientsecret = await this._secret(CLIENT_SECRET)
+      return this._hold()
+    }
+
     const found = await this._sekreto.try(this._secretname)
     this._register(found)
 
     if (null == this._exchange) {
-      if (undefined !== found) {
-        // The same live-mutation seam TestFeature uses for the transport:
-        // prepareAuth reads client.options() (a clone of _options), so the
-        // resolved value lands where the sync auth path already looks.
-        this._client._options.apikey = found
-      }
+      // A miss after a hit, with caching off, withdraws the credential.
+      this._cred = found
       return undefined !== found
     }
 
     // Exchanging: what the chain resolved is the REFRESH token, kept for
-    // every later purchase. A miss is not fatal here — an explicit
-    // `apikey` may already hold a usable access token, and the API is
+    // every later purchase. A miss is not fatal here — the credential the
+    // caller set may already be a usable access token, and the API is
     // what gets to say whether it does.
     this._refresh = undefined === found ? undefined : String(found)
 
-    const apikey = this._client._options.apikey
-    if ('string' === typeof apikey && '' !== apikey) {
-      // A starting access token was supplied. Spend it: if it is stale the
-      // API answers 401 and the transport wrapper buys another, which is
-      // the same path expiry takes anyway.
+    return this._hold()
+  }
+
+
+  private async _secret(name: string): Promise<string | undefined> {
+    const found = await (this._sekreto as Sekreto).try(name)
+    this._register(found)
+    return undefined === found ? undefined : String(found)
+  }
+
+
+  private async _hold(): Promise<boolean> {
+    if (null != this._cred && '' !== this._cred) {
       return true
     }
 
-    this._client._options.apikey = await this._buy()
+    const rootctx = this._client._rootctx
+    const given = slotOption(rootctx, authScheme(rootctx))
+
+    // A starting access token is spent before one is bought: if it is stale
+    // the API answers 401 and the transport wrapper buys another.
+    this._cred = 'string' === typeof given && '' !== given ? given : await this._buy()
 
     return true
+  }
+
+
+  _expired(): boolean {
+    return null != this._renewat && Date.now() >= this._renewat
+  }
+
+
+  // A failed renewal leaves the token held for the API to judge, as a failed
+  // purchase on a refusal does.
+  private async _renew(): Promise<void> {
+    if (!this._expired()) {
+      return
+    }
+
+    try {
+      this._cred = await this._buy()
+    }
+    catch (_err) { }
   }
 
 
@@ -237,19 +351,33 @@ class SecretsFeature extends BaseFeature {
 
   private async _buyonce(): Promise<string> {
     const x = this._exchange
+    const client = GRANT_CLIENT === x.grant
 
-    if (null == this._refresh || "" === this._refresh) {
+    if (client) {
+      const held: [string | undefined, string, string][] = [
+        [this._clientid, CLIENT_ID, 'exchange.clientid'],
+        [this._clientsecret, CLIENT_SECRET, 'exchange.clientsecret'],
+      ]
+      for (const [value, name, key] of held) {
+        if (null == value || '' === value) {
+          throw new Error(
+            "secrets: no client credentials: the provider chain has no '" +
+            name + "', and " + featurePath('secrets', key) + " is unset")
+        }
+      }
+    }
+    else if (null == this._refresh || "" === this._refresh) {
       throw new Error(
         "secrets: no refresh token: the provider chain has no '" +
-        this._secretname + "', and feature.secrets.exchange.refresh is unset")
+        this._secretname + "', and " + featurePath('secrets', 'exchange.refresh') + " is unset")
     }
 
-    const options = this._client.options()
+    const rootctx = this._client._rootctx
 
-    const base = String(options.base || "").replace(/\/+$/, "")
-    const url = base + "/" + String(x.path).replace(/^\/+/, "")
+    const base = String(option(rootctx, OPTION.base) || "").replace(/\/+$/, "")
+    const url = '' !== x.url ? x.url : base + "/" + String(x.path).replace(/^\/+/, "")
 
-    const fetch = options.system && options.system.fetch
+    const fetch = option(rootctx, OPTION['system.fetch'])
 
     if ("function" !== typeof fetch) {
       throw new Error("secrets: no fetch implementation for the token exchange")
@@ -257,13 +385,27 @@ class SecretsFeature extends BaseFeature {
 
     const fetchdef = {
       method: x.method,
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ [x.request]: this._refresh }),
+      headers: client ? {
+        "content-type": "application/x-www-form-urlencoded",
+        authorization: "Basic " + this._clientpair(),
+      } : { "content-type": "application/json" },
+      body: client ? this._grantbody() : JSON.stringify({ [x.request]: this._refresh }),
       // Never followed by the client: a redirect would carry the refresh token on.
       redirect: 'manual',
+      // Its own bound: the timeout feature's wrapper is above it.
+      signal: AbortSignal.timeout(30000),
     }
 
-    let res = await fetch(url, fetchdef)
+    // The SDK transport beneath every wrapper; its GET-only refusal fails the op.
+    const send = async (at: string) => {
+      const sent: any = await fetcher(this._client._rootctx, at, fetchdef)
+      if (sent instanceof Error) {
+        throw sent
+      }
+      return sent
+    }
+
+    let res = await send(url)
 
     // By option alone, and only while the exchange stays on its own origin.
     let at = url
@@ -273,12 +415,14 @@ class SecretsFeature extends BaseFeature {
         break
       }
       at = next
-      res = await fetch(at, fetchdef)
+      await cancelBody(res)
+      res = await send(at)
     }
 
     const status = null == res ? 0 : res.status
 
     if (200 > status || 300 <= status) {
+      await cancelBody(res)
       throw new Error(
         "secrets: token exchange failed: " + status + " from " + url)
     }
@@ -292,8 +436,24 @@ class SecretsFeature extends BaseFeature {
     }
 
     this._register(token)
+    this._renewat = expiry(body.expires_in)
 
     return token
+  }
+
+
+  // RFC 6749 §2.3.1: each half form-encoded before the pair is joined.
+  _clientpair(this: any): string {
+    const pair = Buffer.from(formPart(this._clientid) + ':' + formPart(this._clientsecret))
+      .toString("base64")
+    this._register(pair)
+    return pair
+  }
+
+
+  _grantbody(this: any): string {
+    const scope = this._exchange.scope
+    return 'grant_type=' + GRANT_CLIENT + ('' === scope ? '' : '&scope=' + formPart(scope))
   }
 
 
@@ -310,7 +470,7 @@ class SecretsFeature extends BaseFeature {
     let attempt = 0
 
     for (; ;) {
-      const used = this._client._options.apikey
+      const used = this._cred
 
       const res = await inner(ctx, url, fetchdef)
 
@@ -318,7 +478,7 @@ class SecretsFeature extends BaseFeature {
         return res
       }
 
-      const current = this._client._options.apikey
+      const current = this._cred
       let token: string
 
       if ('string' === typeof current && '' !== current && current !== used) {
@@ -335,10 +495,11 @@ class SecretsFeature extends BaseFeature {
           return res
         }
 
-        this._client._options.apikey = token
+        this._cred = token
       }
 
-      this._reauth(fetchdef, token)
+      await cancelBody(res)
+      url = this._reauth(url, fetchdef, token)
 
       attempt++
     }
@@ -354,32 +515,42 @@ class SecretsFeature extends BaseFeature {
   }
 
 
-  _reauth(this: any, fetchdef: any, token: string) {
-    if (null == fetchdef || null == fetchdef.headers) {
-      return
+  // Where prepareAuth placed the credential the API refused: a header, the
+  // query of the URL sent again, or the cookie.
+  _reauth(this: any, url: string, fetchdef: any, token: string): string {
+    const rootctx = this._client._rootctx
+    const given = option(rootctx, OPTION['auth.name'])
+    const name = "string" === typeof given && "" !== given ? given : this._credname
+
+    if ('query' === this._where) {
+      return requery(url, name, token)
     }
 
-    if (!this._authon()) {
-      delete fetchdef.headers.authorization
-      return
+    const headers = null == fetchdef ? undefined : fetchdef.headers
+    if (null == headers) {
+      return url
     }
 
-    const auth = this._client._options.auth
+    if ('cookie' === this._where) {
+      const existing = headers.cookie
+      const kept = 'string' === typeof existing ? cookieKeep(existing, [name]) : []
+      kept.push(name + '=' + token)
+      headers.cookie = kept.join('; ')
+      return url
+    }
 
-    // The header prepareAuth wrote: auth.name, lower-cased.
-    const name = "string" === typeof auth.name && "" !== auth.name ?
-      auth.name.toLowerCase() : "authorization"
-
-    const value = this._basic && true === auth.basic ? this._pair(token) : token
-    const prefix = auth.prefix
-    fetchdef.headers[name] = prefix ? prefix + " " + value : value
+    const value = this._basic ? this._pair(token) : token
+    const prefix = option(rootctx, OPTION['auth.prefix'])
+    headers[name.toLowerCase()] = prefix ? prefix + " " + value : value
+    return url
   }
 
 
-  // Under Basic the token is the key half, as apikey is: prepareAuth's pair.
+  // Under Basic the token is the user half: prepareAuth's pair.
   _pair(this: any, token: string): string {
-    const secret = this._client._options.secret
-    const pair = Buffer.from(token + ":" + (null == secret ? "" : secret)).toString("base64")
+    const rootctx = this._client._rootctx
+    const pass = slotOption(rootctx, authScheme(rootctx), 'pass')
+    const pair = Buffer.from(token + ":" + (null == pass ? "" : pass)).toString("base64")
     this._register(pair)
     return pair
   }

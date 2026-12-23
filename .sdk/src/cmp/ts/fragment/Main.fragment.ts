@@ -6,9 +6,13 @@ import type { Context, Feature } from './types'
 import { config } from './Config'
 import { ProjectNameEntityBase } from './ProjectNameEntityBase'
 import { Utility } from './utility/Utility'
-import { unreadableBody } from './utility/ResultBodyUtility'
+import { noBody, unreadableBody } from './utility/ResultBodyUtility'
+import { headerValue, isBinaryResponse } from './utility/MediaUtility'
 import { abortError } from './utility/MakeRequestUtility'
-import { allowed } from './utility/PrepareMethodUtility'
+import { DERIVED, OPTION, allows, featureOption, featurePath, option } from './utility/OptionUtility'
+import { directParams } from './utility/ParamUtility'
+import { BinarySource, binary, makeBinary } from './utility/BinaryUtility'
+import type { BinarySources } from './utility/BinaryUtility'
 
 
 import { BaseFeature } from './feature/base/BaseFeature'
@@ -21,8 +25,8 @@ const stdutil = new Utility()
 // A request's outcome: ok is false alone on an error with no response, so a
 // caller narrowing on it reaches the status and the data.
 type DirectResult =
-  | { ok: false, err: any, status?: undefined, headers?: undefined, data?: undefined }
-  | { ok: boolean, status: number, headers: any, data: any, err?: any }
+  | { ok: false, err: any, status?: undefined, headers?: undefined, data?: undefined, text?: undefined }
+  | { ok: boolean, status: number, headers: any, data: any, text?: string, err?: any }
 
 
 class ProjectNameSDK {
@@ -32,6 +36,9 @@ class ProjectNameSDK {
   _features: Feature[]
   _rootctx: Context
   // #SecretsField
+
+  // Builds the file sources a binary field or a raw body takes.
+  binary: BinarySources = makeBinary(this)
 
   constructor(options?: any) {
 
@@ -51,10 +58,9 @@ class ProjectNameSDK {
       })
     }
 
-    const struct = this._utility.struct
-    const getpath = struct.getpath
+    const rootctx = this._rootctx
 
-    if (true === getpath(this._options.feature, 'test.active')) {
+    if (true === featureOption(rootctx, 'test', 'active')) {
       this._mode = 'test'
     }
 
@@ -70,29 +76,41 @@ class ProjectNameSDK {
     // the `test` feature installs the base mock transport and the features
     // whose model declares `transport: 'wrap'` wrap whatever is current,
     // so `test` must be added before them to sit at the base of the chain.
-    const extend = this._options.extend || []
+    const extend = option(rootctx, OPTION.extend) || []
 
-    const featureorder = getpath(this._options, '__derived__.featureorder') || []
+    const featureorder = option(rootctx, DERIVED.featureorder) || []
+    const placed = new Set()
     for (const fname of featureorder) {
-      const fopts = this._options.feature[fname] || {}
-      if (fopts.active) {
+      if (featureOption(rootctx, fname, 'active')) {
         // An active name with no generated class is legal when an
         // extend-supplied instance carries that name (station's adopt
-        // path): the instance is added below, positioned by its own
-        // __after__ entry, so skip it here rather than fail construction.
-        if (!this._rootctx.config.hasFeature(fname) &&
-          extend.some((f: any) => fname === f.name)) {
+        // path): the instance takes the slot the order gives its name.
+        const carried = this._rootctx.config.hasFeature(fname) ? undefined :
+          extend.find((f: any) => fname === f.name)
+        if (null != carried) {
+          placed.add(carried)
+          featureAdd(this._rootctx, carried)
           continue
         }
         featureAdd(this._rootctx, this._rootctx.config.makeFeature(fname))
       }
     }
 
+    // An extend feature is active by its option, else by its own flag.
     for (let f of extend) {
-      featureAdd(this._rootctx, f)
+      const fa = featureOption(rootctx, f.name, 'active')
+      if (!placed.has(f) && (true === fa || (null == fa && true === f.active))) {
+        featureAdd(this._rootctx, f)
+      }
     }
 
-    for (let f of this._features) {
+    // A signer wraps the base transport wherever it sits in the order: it
+    // inits after the last base feature and before every wrapping one.
+    const role = (f: any) => this._rootctx.config.feature[f.name]?.transport
+    const rest = this._features.filter((f: any) => 'sign' !== role(f))
+    const at = rest.map(role).lastIndexOf('base') + 1
+    const signers = this._features.filter((f: any) => 'sign' === role(f))
+    for (let f of [...rest.slice(0, at), ...signers, ...rest.slice(at)]) {
       featureInit(this._rootctx, f)
     }
 
@@ -113,7 +131,7 @@ class ProjectNameSDK {
   // #SecretsAccessor
 
 
-  async prepare(fetchargs?: any) {
+  async prepare(fetchargs?: any): Promise<any> {
     const utility = this._utility
     const struct = utility.struct
     const clone = struct.clone
@@ -132,21 +150,21 @@ class ProjectNameSDK {
       ctrl: fetchargs.ctrl || {},
     }, this._rootctx)
 
-    const options = this._options
     const method = String(fetchargs.method || 'GET').toUpperCase()
 
-    if (!allowed(options.allow.method, method)) {
+    if (!allows(option(ctx, DERIVED.allowmethod), method)) {
       return ctx.error('spec_method_allow', 'Method "' + method +
-        '" not allowed by SDK option allow.method value: "' + options.allow.method + '"')
+        '" not allowed by SDK option ' + OPTION['allow.method'].path + ' value: "' +
+        option(ctx, OPTION['allow.method']) + '"')
     }
 
     const spec: any = {
-      base: options.base,
-      prefix: options.prefix,
-      suffix: options.suffix,
+      base: option(ctx, OPTION.base),
+      prefix: option(ctx, OPTION['path.prefix']),
+      suffix: option(ctx, OPTION['path.suffix']),
       path: fetchargs.path || '',
       method,
-      params: fetchargs.params || {},
+      params: directParams(ctx, fetchargs.path, fetchargs.params),
       query: fetchargs.query || {},
       headers: prepareHeaders(ctx),
       body: fetchargs.body,
@@ -184,11 +202,12 @@ class ProjectNameSDK {
   // Blocking it means denying BOTH the 'direct' and 'graphql' tokens, since
   // either one reaches the same endpoint.
   async direct(fetchargs?: any): Promise<DirectResult> {
-    if (!allowed(this._options.allow.op, 'direct')) {
+    if (!allows(option(this._rootctx, DERIVED.allowop), 'direct')) {
       return {
         ok: false,
         err: new Error('ProjectNameSDK: direct: operation not allowed by' +
-          ' SDK option allow.op value: "' + this._options.allow.op + '"'),
+          ' SDK option ' + OPTION['allow.op'].path + ' value: "' +
+          option(this._rootctx, OPTION['allow.op']) + '"'),
       }
     }
 
@@ -236,15 +255,12 @@ class ProjectNameSDK {
       // zero content-length must skip JSON parsing — fetched.json() would
       // throw `Unexpected end of JSON input` on an empty body.
       const headers = fetched.headers
-      const contentLength = headers && 'function' === typeof headers.get
-        ? headers.get('content-length')
-        : (headers || {})['content-length']
-      const noBody = 204 === status || 304 === status || '0' === String(contentLength)
+      const empty = noBody(status, headers)
 
       let json: any = undefined
+      let text: any = empty ? '' : undefined
       let err: any = undefined
-      if (!noBody) {
-        let text: any = undefined
+      if (!empty) {
         try {
           const raw: any = fetched
           if ('function' === typeof raw.text) {
@@ -259,19 +275,25 @@ class ProjectNameSDK {
           if ('SyntaxError' !== parseErr?.name) {
             throw parseErr
           }
+          text = text ?? parseErr.text
           err = unreadableBody(ctx, {
-            status, headers, text: text ?? parseErr.text, sent: fetchdef.headers,
+            status, headers, text, sent: fetchdef.headers,
             failed: 200 <= status && status < 300 ? undefined :
               ctx.error('request_status', 'request: ' + status + ': ' + fetched.statusText),
           })
         }
       }
 
+      // Bytes are not text: decoding them would invent characters.
+      const verbatim = 'string' === typeof text &&
+        !isBinaryResponse(undefined, headerValue(headers, 'content-type'))
+
       return {
         ok: null == err && status >= 200 && status < 300,
         status,
         headers: fetched.headers,
         data: json,
+        ...(verbatim ? { text } : {}),
         ...(null == err ? {} : { err: utility.clean(ctx, err) }),
       }
     }
@@ -283,13 +305,12 @@ class ProjectNameSDK {
 
 
   async graphql(query: string, variables?: any, ctrl?: any) {
-    const options = this._options
-
-    if (!allowed(options.allow.op, 'graphql')) {
+    if (!allows(option(this._rootctx, DERIVED.allowop), 'graphql')) {
       return {
         ok: false,
         err: new Error('ProjectNameSDK: graphql: operation not allowed by' +
-          ' SDK option allow.op value: "' + options.allow.op + '"'),
+          ' SDK option ' + OPTION['allow.op'].path + ' value: "' +
+          option(this._rootctx, OPTION['allow.op']) + '"'),
       }
     }
 
@@ -312,7 +333,10 @@ class ProjectNameSDK {
       const err: any = new Error('ProjectNameSDK: graphql: ' +
         (first.message || 'graphql error'))
       err.graphql = errors
-      return { ok: false, status: res.status, headers: res.headers, err, data: res.data }
+      return {
+        ok: false, status: res.status, headers: res.headers, err, data: res.data,
+        ...(null == res.text ? {} : { text: res.text }),
+      }
     }
 
     return res
@@ -328,11 +352,15 @@ class ProjectNameSDK {
     const getdef = struct.getdef
     const clone = struct.clone
     const setprop = struct.setprop
+    const isnode = struct.isnode
 
     const sdkopts = getdef(clone(sdkoptsarg), {})
     const testopts = getdef(clone(testoptsarg), {})
     setprop(testopts, 'active', true)
-    setpath(sdkopts, 'feature.test', testopts)
+    setpath(sdkopts, OPTION.feature.path + '.test', isnode(testopts) ? {} : testopts)
+    for (const key of isnode(testopts) ? Object.keys(testopts) : []) {
+      setpath(sdkopts, featurePath('test', key), testopts[key])
+    }
 
     const testsdk = new ProjectNameSDK(sdkopts)
     testsdk._mode = 'test'
@@ -372,9 +400,11 @@ export {
   // #SecretsExport
 
   BaseFeature,
+  BinarySource,
   ProjectNameEntityBase,
 
   ProjectNameSDK,
+  binary,
   SDK,
 }
 

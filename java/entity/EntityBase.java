@@ -49,10 +49,23 @@ public abstract class EntityBase implements SdkEntity {
   }
 
 
-  protected EntityBase(String name, SdkClient client, Map<String, Object> entopts) {
-    if (entopts == null) {
-      entopts = new LinkedHashMap<>();
+  // `active` is the one entity option; any other member of the accessor's
+  // argument starts the match, so `client.Moon(Map.of("planet_id", ...))` names the parent.
+  protected EntityBase(String name, SdkClient client, Map<String, Object> entarg) {
+    Map<String, Object> entopts = new LinkedHashMap<>();
+    Map<String, Object> start = new LinkedHashMap<>();
+    if (entarg != null) {
+      for (Map.Entry<String, Object> e : entarg.entrySet()) {
+        if ("active".equals(e.getKey())) {
+          entopts.put(e.getKey(), e.getValue());
+        }
+        else {
+          start.put(e.getKey(), e.getValue());
+        }
+      }
     }
+    Map<String, Object> cloned = Helpers.toMapAny(Struct.clone(start));
+    this.match = cloned == null ? start : cloned;
     if (!entopts.containsKey("active")) {
       entopts.put("active", true);
     }
@@ -65,7 +78,8 @@ public abstract class EntityBase implements SdkEntity {
 
     this.name = name;
     this.client = client;
-    this.utility = client.getUtility();
+    // The client's own utility, as every context of the client holds it.
+    this.utility = client.getRootCtx().utility;
     this.entopts = entopts;
 
     Map<String, Object> ctxmap = new LinkedHashMap<>();
@@ -84,6 +98,12 @@ public abstract class EntityBase implements SdkEntity {
   @Override
   public Object data(Object... args) {
     if (args.length > 0 && args[0] != null) {
+      String held = voxgig.elementdemosdk.utility.Binary.sourceIn(args[0]);
+      if (held != null) {
+        throw this.entctx.makeError("binary_source_refused", "A binary source was passed to "
+            + "data() in \"" + held + "\": a record never holds one. Send it with the "
+            + "operation that declares the field, or with entity.binary(slot).put().");
+      }
       Object cloned = Struct.clone(args[0]);
       Map<String, Object> d = Helpers.toMapAny(cloned);
       this.data = d == null ? cloned : d;
@@ -112,6 +132,7 @@ public abstract class EntityBase implements SdkEntity {
   // ctrl.throw is false).
   protected Object runOp(Context ctx, Runnable postDone) {
     Utility utility = this.utility;
+    boolean predone = false;
 
     try {
 utility.featureHook.apply(ctx, "PrePoint");
@@ -134,6 +155,7 @@ utility.featureHook.apply(ctx, "PreResult");
       Object result = utility.makeResult.apply(ctx);
       ctx.out.put("result", result);
 
+      predone = true;
 utility.featureHook.apply(ctx, "PreDone");
       postDone.run();
 
@@ -160,6 +182,25 @@ utility.featureHook.apply(ctx, "PreDone");
     }
     catch (RuntimeException err) {
       return unexpected(ctx, err);
+    }
+    finally {
+      // A refusal, a failed step or a throw left before PreDone.
+      if (!predone) {
+        lateDone(ctx);
+      }
+    }
+  }
+
+  // PreDone on an exit that left before it. What the hook throws leaves
+  // cleaned, in place of the error already on its way out.
+  private void lateDone(Context ctx) {
+    try {
+      this.utility.featureHook.apply(ctx, "PreDone");
+    }
+    catch (RuntimeException err) {
+      if (!Boolean.FALSE.equals(ctx.ctrl.throwing)) {
+        throw cleanError(ctx, err);
+      }
     }
   }
 

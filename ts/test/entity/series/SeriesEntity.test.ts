@@ -2,6 +2,7 @@
 
 import Path from 'node:path'
 import * as Fs from 'node:fs'
+import { createHash } from 'node:crypto'
 
 import { test, describe, afterEach } from 'node:test'
 import assert from 'node:assert'
@@ -13,6 +14,7 @@ import { ElementdemoSDK, BaseFeature, config, stdutil } from '../../..'
 
 import {
   envOverride,
+  fileContent,
   liveClientOptions,
   liveDelay,
   loadEnvLocal,
@@ -23,6 +25,7 @@ import {
   makeValid,
   maybeSkipControl,
 } from '../../utility'
+import { atPath, credential, extendedClient } from '../../utility/index'
 
 
 loadEnvLocal(__dirname + '/../../../../.env.local')
@@ -61,7 +64,7 @@ describe('SeriesEntity', async () => {
       .stream('list', undefined, { ctrl: { throw: false } })) { }
 
     if (null != (config as any).feature?.rbac) {
-      const denied = ElementdemoSDK.test(undefined, { feature: { rbac: { active: true, deny: true } } })
+      const denied = ElementdemoSDK.test(undefined, atPath({ feature: { rbac: { active: true, deny: true } } }))
       await assert.rejects(async () => {
         for await (const _item of denied.Series().stream('list')) { }
       }, (err: any) => 'rbac_denied' === err.code)
@@ -78,7 +81,7 @@ describe('SeriesEntity', async () => {
 
   test('unexpected', async () => {
     const hook = new FailHook()
-    const client = new ElementdemoSDK({ feature: { test: { active: true } }, extend: [hook] })
+    const client = extendedClient({ feature: { test: { active: true } }, extend: [hook] })
     await assert.rejects(client.Series().list(), /hook failed/)
     assert(0 < hook.unexpected)
 
@@ -92,7 +95,7 @@ describe('SeriesEntity', async () => {
       t.skip('feature not present in this SDK: validate')
       return
     }
-    const client = ElementdemoSDK.test(undefined, { feature: { validate: { active: true } } })
+    const client = ElementdemoSDK.test(undefined, atPath({ feature: { validate: { active: true } } }))
     await assert.rejects(client.Series().list({"color":1} as any),
       (err: any) => 'validate_failed' === err.code)
   })
@@ -109,7 +112,7 @@ describe('SeriesEntity', async () => {
     
     const setup = basicSetup()
     if (setup.live) {
-      return runLiveEntity(setup, {"active":true,"alias":{"field":{}},"fields":{"color":{"a":true,"h":"Color","n":"color","r":true,"sh":"Display color used by the element card renderer.","t":"`$STRING`","key$":"color","index$":0},"description":{"a":true,"h":"Description","n":"description","r":true,"sh":"One-line description of the series.","t":"`$STRING`","key$":"description","index$":1},"id":{"a":true,"h":"Id","n":"id","r":true,"sh":"Series identifier.","t":"`$STRING`","key$":"id","index$":2},"name":{"a":true,"h":"Name","n":"name","r":true,"sh":"Series name.","t":"`$STRING`","key$":"name","index$":3}},"id":{"field":"id","name":"id"},"name":"series","op":{"list":{"input":"data","name":"list","points":[{"a":true,"co":{"id":"GET /series","source":"openapi3","version":2},"g":{},"k":"http","m":"GET","o":"/series","q":{},"r":{},"rs":{"kind":"json","media":"application/json"},"s":[{"lit":"series"}],"t":{"req":"`reqdata`","res":"`body`"},"index$":0}],"key$":"list"},"load":{"input":"data","name":"load","points":[{"a":true,"co":{"id":"GET /series/{series_id}","source":"openapi3","version":2},"g":{"params":[{"a":true,"k":"param","n":"id","or":"series_id","r":true,"t":"`$STRING`","index$":0}]},"k":"http","m":"GET","o":"/series/{series_id}","q":{"exist":["id"]},"r":{"param":{"series_id":"id"}},"rs":{"kind":"json","media":"application/json"},"s":[{"lit":"series"},{"var":"id"}],"t":{"req":"`reqdata`","res":"`body`"},"index$":0}],"key$":"load"}},"relations":{"ancestors":[]},"fact":{"desc":{"cell":"","code":"","codecell":"","flat":"","inline":"","label":"","link":"","raw":"","text":"","vendor":true}},"key$":"series","name__orig":"series","Name":"Series","name_":"series","name-":"series","NAME":"SERIES","index$":3}, {"active":true,"entity":"series","key$":"BasicSeriesFlow","kind":"basic","name":"BasicSeriesFlow","param":{},"step":[{"a":true,"d":{},"i":{},"m":{},"o":"list","s":[],"v":[{"apply":"ItemExists","def":{"ref":"series_ref01"}}],"index$":0},{"a":true,"d":{},"i":{"ref":"series_ref01","srcdatavar":"series_ref01_data","suffix":"_dt0"},"m":{"id":"series01"},"o":"load","s":[],"v":[{"apply":"TextFieldMark","def":{"mark":"Mark01-series_ref01"}}],"index$":1,"route":"GET /series/{series_id}","record":{}}]}, 'Series', {"GET /series":{"protocol":"http","parameters":[]},"GET /series/{series_id}":{"protocol":"http","parameters":[{"name":"series_id","in":"path","required":true,"schema":{"type":"string"},"index$":0}]}}, { strict: LIVE_STRICT, t })
+      return runLiveEntity(setup, JSON.parse("{\"active\":true,\"alias\":{\"field\":{}},\"fields\":{\"color\":{\"a\":true,\"h\":\"Color\",\"n\":\"color\",\"r\":true,\"sh\":\"Display color used by the element card renderer.\",\"t\":\"`$STRING`\"},\"description\":{\"a\":true,\"h\":\"Description\",\"n\":\"description\",\"r\":true,\"sh\":\"One-line description of the series.\",\"t\":\"`$STRING`\"},\"id\":{\"a\":true,\"h\":\"Id\",\"n\":\"id\",\"r\":true,\"sh\":\"Series identifier.\",\"t\":\"`$STRING`\"},\"name\":{\"a\":true,\"h\":\"Name\",\"n\":\"name\",\"r\":true,\"sh\":\"Series name.\",\"t\":\"`$STRING`\"}},\"id\":{\"field\":\"id\",\"name\":\"id\"},\"name\":\"series\",\"op\":{\"list\":{\"input\":\"data\",\"name\":\"list\",\"points\":[{\"a\":true,\"co\":{\"id\":\"GET /series\",\"source\":\"openapi3\",\"version\":2},\"cr\":\"required\",\"g\":{},\"k\":\"http\",\"m\":\"GET\",\"o\":\"/series\",\"q\":{},\"r\":{},\"rs\":{\"kind\":\"json\",\"media\":\"application/json\"},\"s\":[{\"lit\":\"series\"}],\"t\":{\"req\":\"`reqdata`\",\"res\":\"`body`\"}}]},\"load\":{\"input\":\"data\",\"name\":\"load\",\"points\":[{\"a\":true,\"co\":{\"id\":\"GET /series/{series_id}\",\"source\":\"openapi3\",\"version\":2},\"cr\":\"required\",\"g\":{\"params\":[{\"a\":true,\"k\":\"param\",\"n\":\"id\",\"or\":\"series_id\",\"r\":true,\"t\":\"`$STRING`\"}]},\"k\":\"http\",\"m\":\"GET\",\"o\":\"/series/{series_id}\",\"q\":{\"exist\":[\"id\"]},\"r\":{\"param\":{\"series_id\":\"id\"}},\"rs\":{\"kind\":\"json\",\"media\":\"application/json\"},\"s\":[{\"lit\":\"series\"},{\"var\":\"id\"}],\"t\":{\"req\":\"`reqdata`\",\"res\":\"`body`\"}}]}},\"relations\":{\"ancestors\":[]},\"fact\":{\"desc\":{\"cell\":\"\",\"code\":\"\",\"codecell\":\"\",\"flat\":\"\",\"inline\":\"\",\"label\":\"\",\"link\":\"\",\"raw\":\"\",\"text\":\"\",\"vendor\":true}},\"name__orig\":\"series\",\"Name\":\"Series\",\"name_\":\"series\",\"name-\":\"series\",\"NAME\":\"SERIES\"}"), JSON.parse("{\"active\":true,\"entity\":\"series\",\"kind\":\"basic\",\"name\":\"BasicSeriesFlow\",\"param\":{},\"step\":[{\"a\":true,\"d\":{},\"i\":{},\"m\":{},\"o\":\"list\",\"s\":[],\"v\":[{\"apply\":\"ItemExists\",\"def\":{\"ref\":\"series_ref01\"}}]},{\"a\":true,\"d\":{},\"i\":{\"ref\":\"series_ref01\",\"srcdatavar\":\"series_ref01_data\",\"suffix\":\"_dt0\"},\"m\":{\"id\":\"series01\"},\"o\":\"load\",\"s\":[],\"v\":[{\"apply\":\"TextFieldMark\",\"def\":{\"mark\":\"Mark01-series_ref01\"}}],\"route\":\"GET /series/{series_id}\",\"record\":{}}]}"), 'Series', JSON.parse("{\"GET /series\":{\"protocol\":\"http\",\"parameters\":[]},\"GET /series/{series_id}\":{\"protocol\":\"http\",\"parameters\":[{\"name\":\"series_id\",\"in\":\"path\",\"required\":true,\"schema\":{\"type\":\"string\"}}]}}"), { strict: LIVE_STRICT, t })
     }
     const client = setup.client
     const struct = setup.struct
@@ -134,6 +137,8 @@ describe('SeriesEntity', async () => {
 
 
   })
+
+  // <[SLOT:file]>
 })
 
 
@@ -161,7 +166,7 @@ function basicSetup(extra?: any) {
 
   options.entity = entityData.existing
 
-  let client = ElementdemoSDK.test(options, extra)
+  let client = ElementdemoSDK.test(options, atPath(extra))
   const struct = client.utility().struct
   const merge = struct.merge
   const transform = struct.transform
@@ -194,15 +199,15 @@ function basicSetup(extra?: any) {
     if (!idmap || Array.isArray(idmap) || typeof idmap !== 'object') {
       throw new Error('Live ENTID must be a JSON object')
     }
-    client = new ElementdemoSDK(merge([
+    client = new ElementdemoSDK(atPath(merge([
       // FIRST, so the generated fields below win: sdk-test-control.json's
       // test.client.options adds to the live client, it does not redirect it.
       liveClientOptions(),
       {
-        apikey: env.ELEMENTDEMO_APIKEY,
-        server: {
+        ...credential(env.ELEMENTDEMO_APIKEY),
+        server: { variable: {
           account_id: env.ELEMENTDEMO_SERVER_ACCOUNT_ID,
-        },
+        } },
       },
       // 'extra || {}', not a bare 'extra': struct.merge returns UNDEFINED when the
       // last entry is undefined, and basicSetup is normally called with no
@@ -211,7 +216,7 @@ function basicSetup(extra?: any) {
       // while there was nothing in that object; not harmless now.
       extra || {},
       { system: { fetch: transport.fetch } }
-    ]))
+    ])))
   }
 
   const setup = {

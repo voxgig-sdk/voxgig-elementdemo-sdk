@@ -6,7 +6,7 @@ import {
   File, Content,
 } from '@voxgig/sdkgen'
 
-import { canonToType, opTypeName, opRequestShape, warnEntityTypeCollisions , deriveEntityNames } from '@voxgig/sdkgen'
+import { canonToType, opTypeName, opTypeShape, warnEntityTypeCollisions , deriveEntityNames } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -15,31 +15,22 @@ import {
 
 import { javaPackage } from './utility_java'
 
-
-// Java keywords + reserved literals that cannot be a record component name.
-const JAVA_KEYWORDS = new Set<string>([
-  'abstract', 'assert', 'boolean', 'break', 'byte', 'case', 'catch', 'char',
-  'class', 'const', 'continue', 'default', 'do', 'double', 'else', 'enum',
-  'extends', 'final', 'finally', 'float', 'for', 'goto', 'if', 'implements',
-  'import', 'instanceof', 'int', 'interface', 'long', 'native', 'new',
-  'package', 'private', 'protected', 'public', 'return', 'short', 'static',
-  'strictfp', 'super', 'switch', 'synchronized', 'this', 'throw', 'throws',
-  'transient', 'try', 'void', 'volatile', 'while',
-  'true', 'false', 'null', 'var', 'record', 'yield',
-])
+import { LANG, javaComponent } from './Language_java'
 
 
 function javaIdent(name: string): boolean {
-  return /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(name) && !JAVA_KEYWORDS.has(name)
+  return /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(name)
 }
 
 
-const LANG = 'java'
+// A record's canonical constructor takes the instance and each component, and
+// the JVM caps a method's parameter slots at 255.
+const RECORD_MAX_COMPONENTS = 254
 
 
-function emitRecord(typeName: string, items: any[], log?: any): void {
+function usableItems(typeName: string, items: any[], log?: any): any[] {
   const seen = new Set<string>()
-  const usable = items.filter((it: any) => {
+  return items.filter((it: any) => {
     if (!it || null == it.name) {
       return false
     }
@@ -54,12 +45,22 @@ function emitRecord(typeName: string, items: any[], log?: any): void {
       }
       return false
     }
-    if (seen.has(it.name)) {
+    if (seen.has(javaComponent(it.name))) {
       return false
     }
-    seen.add(it.name)
+    seen.add(javaComponent(it.name))
     return true
   })
+}
+
+
+function pastParameterLimit(usable: any[]): boolean {
+  return RECORD_MAX_COMPONENTS < usable.length
+}
+
+
+function emitRecord(typeName: string, items: any[], log?: any): void {
+  const usable = usableItems(typeName, items, log)
 
   if (0 === usable.length) {
     Content(`  public record ${typeName}() {}
@@ -68,12 +69,65 @@ function emitRecord(typeName: string, items: any[], log?: any): void {
     return
   }
 
+  if (pastParameterLimit(usable)) {
+    const fields = usable
+      .map((it: any) => `    public ${canonToType(it.type, LANG)} ${javaComponent(it.name)};\n`)
+      .join('')
+    Content(`  // More components than a record holds: its constructor would take more
+  // parameters than a JVM method can.
+  public static final class ${typeName} {
+${fields}  }
+
+`)
+    return
+  }
+
   const params = usable
-    .map((it: any) => `${canonToType(it.type, LANG)} ${it.name}`)
+    .map((it: any) => `${canonToType(it.type, LANG)} ${javaComponent(it.name)}`)
     .join(', ')
   Content(`  public record ${typeName}(${params}) {}
 
 `)
+}
+
+
+function declaredTypes(model: any): { name: string, items: any[] }[] {
+  const entity = getModelPath(model, `main.${KIT}.entity`, { only_active: false, required: false })
+  // Every entity, active or not: a Root scaffolded before create-sdkgen
+  // filtered on `active` still generates class files for inactive entities,
+  // and a project keeps its Root until it re-scaffolds. Filter on `name`
+  // (always present), not `active`.
+  const entityList = deriveEntityNames(entity)
+  // Derive the PascalCase Name up-front — it is set LAZILY by names(), so an
+  // entity not yet named (e.g. a fieldless placeholder) would otherwise read
+  // `Name = undefined` below. Parity with the go/py/csharp emitter's fix.
+
+  const types: { name: string, items: any[] }[] = []
+  entityList.forEach((ent: any) => {
+    const Name = ent.Name
+    const fields = (ent.fields ? each(ent.fields) : [])
+      .filter((f: any) => f.a !== false)
+
+    types.push({ name: Name, items: fields.map((f: any) => ({ name: f.n, type: f.t })) })
+
+    const ops = ent.op || {}
+    ;['load', 'list', 'create', 'update', 'patch', 'remove'].forEach((opname: string) => {
+      if (null == ops[opname]) {
+        return
+      }
+
+      types.push({ name: opTypeName(Name, opname), items: opTypeShape(ent, opname).items })
+    })
+  })
+  return types
+}
+
+
+// The types the module declares as a class of members, not a record.
+function plainClassTypes(model: any): string[] {
+  return declaredTypes(model)
+    .filter((type) => pastParameterLimit(usableItems(type.name, type.items)))
+    .map((type) => type.name)
 }
 
 
@@ -85,14 +139,7 @@ const EntityTypes = cmp(function EntityTypes(props: any) {
   const javapackage = props.javapackage || javaPackage(model)
 
   const entity = getModelPath(model, `main.${KIT}.entity`, { only_active: false, required: false })
-  // Every entity, active or not: a Root scaffolded before create-sdkgen
-  // filtered on `active` still generates class files for inactive entities,
-  // and a project keeps its Root until it re-scaffolds. Filter on `name`
-  // (always present), not `active`.
-  const entityList = deriveEntityNames(entity)
-  // Derive the PascalCase Name up-front — it is set LAZILY by names(), so an
-  // entity not yet named (e.g. a fieldless placeholder) would otherwise read
-  // `Name = undefined` below. Parity with the go/py/csharp emitter's fix.
+  const types = declaredTypes(model)
 
   warnEntityTypeCollisions(entity, log, LANG)
 
@@ -122,27 +169,7 @@ public final class ${model.const.Name}Types {
 
 `)
 
-    entityList.forEach((ent: any) => {
-      const Name = ent.Name
-      const fields = (ent.fields ? each(ent.fields) : [])
-        .filter((f: any) => f.a !== false)
-
-      emitRecord(Name, fields.map((f: any) => ({
-        name: f.n, type: f.t,
-      })), log)
-
-      const ops = ent.op || {}
-      ;['load', 'list', 'create', 'update', 'patch', 'remove'].forEach((opname: string) => {
-        if (null == ops[opname]) {
-          return
-        }
-
-        const typeName = opTypeName(Name, opname)
-        const { items } = opRequestShape(ent, opname)
-
-        emitRecord(typeName, items, log)
-      })
-    })
+    types.forEach((type) => emitRecord(type.name, type.items, log))
 
     Content(`}
 `)
@@ -152,4 +179,5 @@ public final class ${model.const.Name}Types {
 
 export {
   EntityTypes,
+  plainClassTypes,
 }

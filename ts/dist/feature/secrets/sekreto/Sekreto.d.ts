@@ -1,5 +1,5 @@
 import type { Catalog, Definition, Host } from '../plugin';
-import { Provider, ProviderSpec } from './provider/support';
+import { Provider, ProviderSpec, Refuse } from './provider/support';
 export type Name = string;
 export type SekretoOptions = {
     providers?: (Provider | ProviderSpec)[];
@@ -9,6 +9,9 @@ export type SekretoOptions = {
      * kind it did not pass is unknown to this Sekreto. */
     plugins?: Definition[];
     cache?: boolean;
+    /** Asked before every HTTP request a plugin sends; handed to every
+     * provider this Sekreto builds from a spec. */
+    refuse?: Refuse;
 };
 export declare class SekretoError extends Error {
     constructor(message: string);
@@ -39,6 +42,7 @@ export declare class Sekreto {
     readonly catalog: Catalog;
     private entries;
     private docache;
+    private refuse?;
     private cache;
     private seen;
     constructor(options?: SekretoOptions);

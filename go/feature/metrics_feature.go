@@ -1,7 +1,10 @@
 package feature
 
 import (
+	"sync"
+
 	"github.com/voxgig-sdk/voxgig-elementdemo-sdk/go/core"
+	"github.com/voxgig-sdk/voxgig-elementdemo-sdk/go/utility"
 )
 
 type MetricsFeature struct {
@@ -9,7 +12,8 @@ type MetricsFeature struct {
 	client  *core.ElementdemoSDK
 	options map[string]any
 
-	// Aggregates (mirrors the ts client._metrics record).
+	// Aggregates (mirrors the ts client._metrics record), changed under mu.
+	mu    sync.Mutex
 	Total *MetricsBucket
 	Ops   map[string]*MetricsBucket
 }
@@ -20,6 +24,13 @@ type MetricsBucket struct {
 	Err     int
 	TotalMs int64
 	MaxMs   int64
+	// Bytes moved by file transfers, present once a transfer is recorded.
+	Bytes *MetricsBytes `json:"Bytes,omitempty"`
+}
+
+type MetricsBytes struct {
+	Read    int64
+	Written int64
 }
 
 const metricsStartKey = "metrics_start"
@@ -74,14 +85,10 @@ func (f *MetricsFeature) record(ctx *core.Context, ok bool) {
 		dur = 0
 	}
 
-	entity := "_"
-	opname := "_"
-	if ctx.Op != nil {
-		entity = ctx.Op.Entity
-		opname = ctx.Op.Name
-	}
-	key := entity + "." + opname
+	key := utility.OpFileKey(ctx)
+	moved := transferMoved(ctx)
 
+	f.mu.Lock()
 	op := f.Ops[key]
 	if op == nil {
 		op = &MetricsBucket{}
@@ -90,6 +97,60 @@ func (f *MetricsFeature) record(ctx *core.Context, ok bool) {
 
 	f.bump(f.Total, ok, dur)
 	f.bump(op, ok, dur)
+
+	if nil != moved && !moved.streamed {
+		for _, bucket := range []*MetricsBucket{f.Total, op} {
+			if nil == bucket.Bytes {
+				bucket.Bytes = &MetricsBytes{}
+			}
+			if "read" == moved.direction {
+				bucket.Bytes.Read += moved.bytes
+			} else {
+				bucket.Bytes.Written += moved.bytes
+			}
+		}
+	}
+
+	var total map[string]any
+	var ops map[string]map[string]any
+	if f.options["sink"] != nil {
+		total, ops = f.records()
+	}
+	f.mu.Unlock()
+
+	if nil != total {
+		fsink(f.options["sink"], f.counters(ctx, total, ops))
+	}
+}
+
+// records copies the counters, under mu, for a sink to read.
+func (f *MetricsFeature) records() (map[string]any, map[string]map[string]any) {
+	ops := map[string]map[string]any{}
+	for name, b := range f.Ops {
+		ops[name] = b.record()
+	}
+	return f.Total.record(), ops
+}
+
+// Each bucket is cleaned on its own, so a sensitive word in an operation name
+// cannot mask the counters filed under it.
+func (f *MetricsFeature) counters(ctx *core.Context, total map[string]any,
+	records map[string]map[string]any) map[string]any {
+	ops := map[string]any{}
+	for name, record := range records {
+		ops[name] = fclean(ctx, record)
+	}
+	return map[string]any{"total": fclean(ctx, total), "ops": ops}
+}
+
+func (b *MetricsBucket) record() map[string]any {
+	out := map[string]any{
+		"count": b.Count, "ok": b.Ok, "err": b.Err, "totalMs": b.TotalMs, "maxMs": b.MaxMs,
+	}
+	if nil != b.Bytes {
+		out["bytes"] = map[string]any{"read": b.Bytes.Read, "written": b.Bytes.Written}
+	}
+	return out
 }
 
 func (f *MetricsFeature) bump(bucket *MetricsBucket, ok bool, dur int64) {

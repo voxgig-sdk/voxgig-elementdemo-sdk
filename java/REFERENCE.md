@@ -17,17 +17,7 @@ Create a new SDK client instance. `options` is a `Map<String, Object>`.
 
 | Name | Type | Description |
 | --- | --- | --- |
-| `options` | `Map` | SDK configuration options. |
-| `options["server"]` | `Map` | **Required.** Values for the server-URL variables: `account_id`. The API base URL is a template over them. |
-| `options["apikey"]` | `String` | API key for authentication. |
-| `options["base"]` | `String` | Base URL of the API server. |
-| `options["prefix"]` | `String` | URL path prefix prepended to all requests. |
-| `options["suffix"]` | `String` | URL path suffix appended to all requests. |
-| `options["headers"]` | `Map` | Headers sent with every request. |
-| `options["feature"]` | `Map` | Feature activation flags. |
-| `options["extend"]` | `List` | Additional feature instances to load. |
-| `options["system"]` | `Map` | System overrides, such as a custom fetch function. |
-
+| `options` | `Map` | SDK configuration options, listed under [Client options](#client-options). |
 
 ### Static Methods
 
@@ -45,24 +35,28 @@ ElementdemoSDK client = ElementdemoSDK.testSDK(null, null);
 #### `element(entopts)`
 
 Create a new `Element` entity instance (returns `SdkEntity`). Pass
-`null` for no initial options.
+`null` for none. Its `active` member is an entity option; any other member starts the
+entity's match, such as a parent path parameter.
 
 #### `group(entopts)`
 
 Create a new `Group` entity instance (returns `SdkEntity`). Pass
-`null` for no initial options.
+`null` for none. Its `active` member is an entity option; any other member starts the
+entity's match, such as a parent path parameter.
 
 #### `isotope(entopts)`
 
 Create a new `Isotope` entity instance (returns `SdkEntity`). Pass
-`null` for no initial options.
+`null` for none. Its `active` member is an entity option; any other member starts the
+entity's match, such as a parent path parameter.
 
 #### `series(entopts)`
 
 Create a new `Series` entity instance (returns `SdkEntity`). Pass
-`null` for no initial options.
+`null` for none. Its `active` member is an entity option; any other member starts the
+entity's match, such as a parent path parameter.
 
-#### `optionsMap() -> Map`
+#### `options() -> Map`
 
 Return a deep copy of the current SDK options.
 
@@ -73,7 +67,7 @@ Return a copy of the SDK utility object.
 #### `direct(fetchargs) -> Map`
 
 Make a direct HTTP request to any API endpoint. Returns a result
-`Map<String, Object>` with `ok`, `status`, `headers`, and `data` (or
+`Map<String, Object>` with `ok`, `status`, `headers`, `data`, and `text` (or
 `err` on failure). This escape hatch never raises — branch on
 `result.get("ok")`.
 
@@ -407,6 +401,54 @@ Return the entity name.
 
 ---
 
+## Client options
+
+A client takes these options when it is created. Where you leave one out, it
+starts from the default shown: the SDK's own configuration where it sets one,
+else the option schema's. The rows run by concern, from the credential to the
+code a caller supplies, and by name within each.
+A dotted name is a key inside a block, so `access.token` is the
+`token` key of `access`.
+A credential's default is never printed.
+
+| Option | Type | Default | Description |
+| --- | --- | --- | --- |
+| `access.token` | string | none | The bearer token the client authenticates with. |
+| `client.id` | string | none | The client id an OAuth2 token exchange sends. |
+| `client.scope` | string | `''` | The scope an OAuth2 token exchange asks for. |
+| `client.secret` | string | none | The client secret an OAuth2 token exchange sends. |
+| `refresh` | string | none | The refresh token an OAuth2 token exchange sends. |
+| `auth` | map | `{active: true, name: '', prefix: 'Bearer', scheme: ''}` | How the client sends its credential, set key by key in the rows that follow it. |
+| `auth.active` | boolean | `true` | Whether the client sends its credential. False sends none, even where one is set. |
+| `auth.name` | string | `''` | The header, query parameter or cookie that carries the credential. Empty is the name the API declares. |
+| `auth.prefix` | string | `'Bearer'` | The scheme word sent before the credential, such as `Bearer`. Empty sends the credential alone. |
+| `base` | string | `'http://localhost:8902/api/{account_id}'` | The base URL every request path is joined to. |
+| `path.prefix` | string | `''` | A path added before every request path. |
+| `path.suffix` | string | `''` | A path added after every request path. |
+| `server.name` | string \| nil | none | The name of a declared server. A non-empty base URL option wins. |
+| `server.variable` | map | `{account_id: ''}` | **Required.** Values for the variables in the base URL, keyed by variable name. The base URL's variables: `account_id`. |
+| `headers` | map | `{content-type: 'application/json'}` | Headers sent with every request, keyed by header name. |
+| `params` | map | none | Default values for path and query parameters, keyed by parameter name. A value given on the call or the entity wins, and an operation never receives a parameter it does not declare. |
+| `limit.buffer` | number \| nil | none | The most bytes a response body read into memory may hold. Unset, the client allows 16 MiB. |
+| `system.fetch` | any | none | A transport function the client sends every request through, in place of its own. |
+| `test.active` | boolean | `false` | Whether the client is in test mode, answered by the test feature's mock transport. |
+| `tls.ca` | string | `''` | A PEM certificate authority, trusted in place of the system's. |
+| `tls.fingerprint` | string | `''` | The SHA-256 fingerprint of the one server certificate to trust. |
+| `allow.method` | list | `['GET', 'PUT', 'POST', 'PATCH', 'DELETE', 'OPTIONS']` | The HTTP methods the client may send. |
+| `allow.op` | list | `['create', 'update', 'patch', 'load', 'list', 'remove', 'command', 'direct', 'graphql']` | The operations the client may call, each an operation key such as `load` or `<entity>.<op>`. |
+| `clean.active` | boolean | `true` | Whether the client masks credentials in everything it emits. |
+| `clean.hint` | integer | `0` | How many trailing characters of a masked value stay visible. |
+| `clean.keys` | list | `['key', 'secret', 'token', 'refresh', 'password', 'passwd', 'authorization', 'cookie', 'credential', 'signature']` | Field names whose values are masked, matched by containment ignoring case, `-` and `_`. |
+| `clean.mask` | string | `'[redacted]'` | The text that replaces a masked value. |
+| `clean.min` | integer | `4` | The length of the shortest value the client registers for masking. |
+| `clean.values` | list | `[]` | Further values to mask wherever they appear. |
+| `extend` | list \| nil | none | Feature instances to add to the client, beside those its options switch on. |
+| `feature` | map | none | Settings per feature, keyed by feature name. Each feature lists its own options. |
+| `utility` | map | none | Utilities to use in place of the client's own, keyed by utility name. |
+
+
+---
+
 ## Features
 
 | Feature | Version | Description |
@@ -477,6 +519,7 @@ Debug capture.
 | `active` | `false` |
 | `max` | `100` |
 | `redact` | `['authorization', 'cookie', 'set-cookie', 'api-key', 'apikey', 'x-api-key', 'idempotency-key']` |
+| `trace` | `false` |
 
 | Option | Type |
 |---|---|
@@ -563,6 +606,7 @@ Metrics.
 | Option | Type |
 |---|---|
 | `now` | function |
+| `sink` | function |
 
 These take no default: the feature behaves one way when you supply them and
 another when you do not.
@@ -591,13 +635,14 @@ Paging.
 | `cursorParam` | `'cursor'` |
 | `firstVar` | `'first'` |
 | `limitParam` | `'limit'` |
+| `next` | `'auto'` |
+| `ops` | `['list']` |
 | `pageParam` | `'page'` |
 | `startPage` | `1` |
 
 | Option | Type |
 |---|---|
 | `limit` | number |
-| `ops` | list |
 
 These take no default: the feature behaves one way when you supply them and
 another when you do not.
@@ -622,11 +667,11 @@ Rate limiting.
 | Option | Default |
 |---|---|
 | `active` | `false` |
-| `burst` | `5` |
 | `rate` | `5` |
 
 | Option | Type |
 |---|---|
+| `burst` | number |
 | `now` | function |
 | `sleep` | function |
 
@@ -688,8 +733,8 @@ Secrets.
 |---|---|
 | `active` | `false` |
 | `cache` | `true` |
-| `exchange` | `{active: false, method: 'POST', path: 'auth/token', redirect: 'refuse', refresh: '', request: 'refresh_token', response: 'access_token', retries: 1, statuses: [401]}` |
-| `name` | `'apikey'` |
+| `exchange` | `{active: false, grant: 'refresh_token', method: 'POST', path: 'auth/token', redirect: 'refuse', request: 'refresh_token', response: 'access_token', retries: 1, statuses: [401], url: ''}` |
+| `name` | `''` |
 | `providers` | `[]` |
 
 **Usage**
@@ -716,8 +761,9 @@ Test transport.
 
 | Option | Type |
 |---|---|
+| `binary` | map |
 | `entity` | map |
-| `net` | map |
+| `net` | any |
 
 These take no default: the feature behaves one way when you supply them and
 another when you do not.

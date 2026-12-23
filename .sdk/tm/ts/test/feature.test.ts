@@ -40,6 +40,19 @@ function slowServer(ms: number) {
 }
 
 
+// An answer whose body counts the times it is let go.
+function counting(answers: any[], status: number): any {
+  const res = makeResponse(status, { ok: status < 400 })
+  res.body = { released: 0, cancel() { this.released++; return Promise.resolve() } }
+  answers.push(res)
+  return res
+}
+
+function releases(answers: any[]): number[] {
+  return answers.map((res) => res.body.released)
+}
+
+
 // A subtest that drives a second feature (netsim as the simulated network)
 // can only run when this SDK was generated with it: the harness skips
 // absent features, which would leave the scenario unsimulated and the
@@ -177,6 +190,76 @@ describe('feature', () => {
       ] })
       strictEqual((await h.op({ op: 'load' })).ok, true)
     })
+
+    test('an answer retry tries again after is let go once', async () => {
+      const clock = makeClock()
+      const answers: any[] = []
+      const h = makeClient({
+        features: [{ name: 'retry', options: { retries: 3, minDelay: 1, jitter: false, sleep: clock.sleep } }],
+        server: () => counting(answers, 2 > answers.length ? 503 : 200),
+      })
+      strictEqual((await h.op({ op: 'load' })).ok, true)
+      deepStrictEqual(releases(answers), [1, 1, 0], 'the answers were let go ' + releases(answers) + ' time(s)')
+    })
+
+    test('an answer a spent stream is not sent again for is let go once', async () => {
+      const answers: any[] = []
+      const h = makeClient({
+        features: [{ name: 'retry', options: { retries: 3, minDelay: 1, jitter: false } }],
+        server: () => counting(answers, 503),
+      })
+      const res = await h.utility.fetcher(h.rootctx, 'http://api.test/widget',
+        { method: 'PUT', body: (async function* () { yield new Uint8Array(1) })() })
+      strictEqual(res.code, 'binary_source_spent')
+      deepStrictEqual(releases(answers), [1], 'the answer was let go ' + releases(answers) + ' time(s)')
+    })
+
+    test('an answer that comes as the caller aborts is let go once', async () => {
+      const ac = new AbortController()
+      const answers: any[] = []
+      const h = makeClient({
+        features: [{ name: 'retry', options: { retries: 3, minDelay: 1, jitter: false } }],
+        server: () => {
+          ac.abort()
+          return counting(answers, 503)
+        },
+      })
+      const res = await h.op({ op: 'load', ctrl: { signal: ac.signal } })
+      strictEqual(res.error, ac.signal.reason)
+      deepStrictEqual(releases(answers), [1], 'the answer was let go ' + releases(answers) + ' time(s)')
+    })
+
+    // A teed body's cancel settles only once its twin is cancelled or read to the end.
+    test('an answer whose clone is kept unread does not hold up the next attempt', async () => {
+      const clock = makeClock()
+      const kept: any[] = []
+      let released = 0
+      const h = makeClient({
+        features: [{ name: 'retry', options: { retries: 3, minDelay: 1, jitter: false, sleep: clock.sleep } }],
+        server: () => {
+          if (0 < kept.length) {
+            return new Response('{"ok":true}', { status: 200, headers: { 'content-type': 'application/json' } })
+          }
+          const res: any = new Response('busy', { status: 503 })
+          kept.push(res.clone())
+          const cancel = res.body.cancel.bind(res.body)
+          res.body.cancel = (reason: any) => { released++; return cancel(reason) }
+          return res
+        },
+      })
+      let timer: any
+      const late = new Promise((resolve) => { timer = setTimeout(() => resolve('late'), 2000) })
+      try {
+        const res: any = await Promise.race([h.op({ op: 'load' }), late])
+        ok('late' !== res, 'the call did not reach its second attempt within 2 s')
+        strictEqual(res.ok, true)
+        strictEqual(released, 1, 'the first answer was let go ' + released + ' time(s)')
+      }
+      finally {
+        clearTimeout(timer)
+        await kept[0]?.body?.cancel()
+      }
+    })
   })
 
 
@@ -201,6 +284,17 @@ describe('feature', () => {
     test('ms<=0 disables the timeout', async () => {
       const h = makeClient({ features: [{ name: 'timeout', options: { ms: 0 } }] })
       strictEqual((await h.op({ op: 'load' })).ok, true)
+    })
+
+    test('an answer that comes after the deadline is let go once', async () => {
+      const answers: any[] = []
+      let reply: () => void = () => undefined
+      const server = () => new Promise((resolve) => { reply = () => resolve(counting(answers, 200)) })
+      const h = makeClient({ features: [{ name: 'timeout', options: { ms: 10 } }], server })
+      strictEqual((await h.op({ op: 'load' })).error.code, 'timeout')
+      reply()
+      await new Promise((r) => setTimeout(r, 10))
+      deepStrictEqual(releases(answers), [1], 'the late answer was let go ' + releases(answers) + ' time(s)')
     })
   })
 
@@ -379,6 +473,17 @@ describe('feature', () => {
       strictEqual(m.total.err, 1)
       strictEqual(m.ops['widget.load'].count, 2)
     })
+
+    test('the sink gets the counters once per operation', async () => {
+      const seen: any[] = []
+      const h = makeClient({ features: [
+        { name: 'metrics', options: { sink: (m: any) => seen.push(m) } },
+      ] })
+      await h.op({ op: 'load' })
+      await h.op({ op: 'list' })
+      deepStrictEqual(seen.map((m) => m.total.count), [1, 2])
+      strictEqual(seen[1].ops['widget.list'].count, 1)
+    })
   })
 
 
@@ -431,6 +536,48 @@ describe('feature', () => {
       await h.op({ op: 'load' })
       strictEqual(h.client._debug.entries[0].ok, false)
     })
+
+    test('trace is off by default, and on records the context, spec and fetch definition', async () => {
+      const off = makeClient({ features: [{ name: 'debug' }] })
+      await off.op({ op: 'load' })
+      strictEqual(off.client._debug.entries[0].trace, undefined)
+
+      const h = makeClient({ features: [{ name: 'debug', options: { trace: true } }] })
+      await h.op({
+        op: 'create', reqdata: { name: 'w1' }, query: { q: 'x' }, body: { name: 'w1' },
+        headers: { authorization: 'Bearer secret', 'x-plain': 'kept' },
+      })
+      const trace = h.client._debug.entries[0].trace
+      strictEqual(trace.context.op, 'create')
+      deepStrictEqual(trace.context.reqdata, ['name'])
+      strictEqual(trace.spec.method, 'POST')
+      deepStrictEqual(trace.spec.query, { q: 'x' })
+      deepStrictEqual(trace.spec.body, { name: 'w1' })
+      strictEqual(trace.spec.headers.authorization, '[redacted]')
+      strictEqual(trace.fetchdef.method, 'POST')
+      ok(/q=x/.test(trace.fetchdef.url), trace.fetchdef.url)
+      strictEqual(trace.fetchdef.headers['x-plain'], 'kept')
+    })
+
+    test('trace keeps the size of the body sent, never a field under a sensitive name', async () => {
+      const field = 'CANARY-PW-j4k8m2n6p0'
+      const seen: any[] = []
+      const rec = recordingServer()
+      const h = makeClient({
+        server: rec.server,
+        features: [{ name: 'debug', options: { trace: true, onEntry: (e: any) => seen.push(e) } }],
+      })
+      const data = { name: 'w1', password: field }
+      await h.op({ op: 'create', reqdata: data, body: data })
+      const sent = rec.calls[0].fetchdef.body
+      ok('string' === typeof sent && sent.includes(field), 'the transport was not handed the field')
+      for (const out of [h.client._debug.entries, ...seen]) {
+        ok(!JSON.stringify(out).includes(field), 'the field left: ' + JSON.stringify(out))
+      }
+      const fetchdef = h.client._debug.entries[0].trace.fetchdef
+      strictEqual(fetchdef.bodySize, sent.length)
+      ok(!('body' in fetchdef), JSON.stringify(fetchdef))
+    })
   })
 
 
@@ -453,6 +600,178 @@ describe('feature', () => {
       strictEqual(sink.length, 2)
     })
   })
+
+
+  // --- sensitive names ------------------------------------------------------
+  // clean masks a value by the name of its field, and an operation or an actor
+  // is no field: a name holding a sensitive word reaches the sink in full.
+  describe('sensitive-names', () => {
+    test('metrics: the sink gets the counters of each such operation', { skip: skipWithout('metrics') }, async () => {
+      const seen: any[] = []
+      const h = makeClient({ features: [{ name: 'metrics', options: { sink: (m: any) => seen.push(m) } }] })
+      await h.op({ entity: 'api_key_scope', op: 'list' })
+      await h.op({ entity: 'token', op: 'load' })
+      strictEqual(seen.length, 2)
+      strictEqual(seen[1].ops['api_key_scope.list'].count, 1)
+      strictEqual(seen[1].ops['token.load'].count, 1)
+      strictEqual(seen[1].total.count, 2)
+    })
+
+    test('cost: the sink gets each such actor and operation', { skip: skipWithout('cost') }, async () => {
+      const sink: any[] = []
+      const h = makeClient({ features: [{ name: 'cost', options: { unit: 1, sink: (r: any) => sink.push(r) } }] })
+      await h.op({ entity: 'api_key_scope', op: 'list', ctrl: { actor: 'token-bot' } })
+      strictEqual(sink[0].entity, 'api_key_scope')
+      strictEqual(sink[0].actor, 'token-bot')
+      deepStrictEqual({ ...h.client._cost.ops['api_key_scope.list'] }, { calls: 1, amount: 1 })
+      deepStrictEqual({ ...h.client._cost.actors['token-bot'] }, { calls: 1, amount: 1 })
+    })
+  })
+
+
+  // --- action keys ----------------------------------------------------------
+  // A custom action is `$action` in the request argument, and its keys name
+  // it: `<entity>.<op>:<action>`, most specific first.
+  describe('action-keys', () => {
+    const AUDIO = { $action: 'audio', id: 'e1' }
+    const RECORD = { id: 'e1' }
+
+    test('rbac: the record is granted and the action refused', { skip: skipWithout('rbac') }, async () => {
+      const rec = recordingServer()
+      const h = makeClient({ features: [{ name: 'rbac', options: {
+        rules: { 'episode.load': 'read', 'episode.load:audio': 'audio' }, permissions: ['read'] } }],
+      server: rec.server })
+      strictEqual((await h.op({ entity: 'episode', op: 'load', reqmatch: RECORD })).ok, true)
+      const res = await h.op({ entity: 'episode', op: 'load', reqmatch: AUDIO })
+      strictEqual(res.error.code, 'rbac_denied')
+      strictEqual(rec.calls.length, 1)
+      strictEqual(h.client._rbac.last.action, 'audio')
+    })
+
+    test('rbac: the action is granted and the record refused', { skip: skipWithout('rbac') }, async () => {
+      const h = makeClient({ features: [{ name: 'rbac', options: {
+        rules: { 'episode.load': 'read', 'episode.load:audio': 'audio' }, permissions: ['audio'] } }] })
+      strictEqual((await h.op({ entity: 'episode', op: 'load', reqmatch: RECORD })).error.code, 'rbac_denied')
+      strictEqual((await h.op({ entity: 'episode', op: 'load', reqmatch: AUDIO })).ok, true)
+    })
+
+    test('rbac: with no action rule an action falls back to its operation', { skip: skipWithout('rbac') }, async () => {
+      const h = makeClient({ features: [{ name: 'rbac', options: {
+        rules: { 'episode.load': 'read' }, permissions: [] } }] })
+      strictEqual((await h.op({ entity: 'episode', op: 'load', reqmatch: AUDIO })).error.code, 'rbac_denied')
+    })
+
+    test('metrics: an action is counted apart from its operation', { skip: skipWithout('metrics') }, async () => {
+      const h = makeClient({ features: [{ name: 'metrics' }] })
+      await h.op({ entity: 'episode', op: 'load', reqmatch: RECORD })
+      await h.op({ entity: 'episode', op: 'load', reqmatch: AUDIO })
+      await h.op({ entity: 'episode', op: 'load', reqmatch: AUDIO })
+      strictEqual(h.client._metrics.total.count, 3)
+      strictEqual(h.client._metrics.ops['episode.load'].count, 1)
+      strictEqual(h.client._metrics.ops['episode.load:audio'].count, 2)
+    })
+
+    test('audit: a record names its action, and a plain one has none', { skip: skipWithout('audit') }, async () => {
+      const h = makeClient({ features: [{ name: 'audit' }] })
+      await h.op({ entity: 'episode', op: 'load', reqmatch: RECORD })
+      await h.op({ entity: 'episode', op: 'load', reqmatch: AUDIO })
+      const recs = h.client._audit.records
+      ok(!('action' in recs[0]))
+      strictEqual(recs[0].op, 'load')
+      strictEqual(recs[1].action, 'audio')
+      strictEqual(recs[1].op, 'load')
+    })
+
+    test('cost: an action is priced and attributed apart from its operation', { skip: skipWithout('cost') }, async () => {
+      const sink: any[] = []
+      const h = makeClient({ features: [{ name: 'cost', options: {
+        rates: { 'episode.load': 1, 'episode.load:audio': 5 },
+        sink: (r: any) => sink.push(r) } }] })
+      await h.op({ entity: 'episode', op: 'load', reqmatch: RECORD })
+      await h.op({ entity: 'episode', op: 'load', reqmatch: AUDIO })
+      strictEqual(h.client._cost.total.amount, 6)
+      deepStrictEqual(h.client._cost.ops['episode.load'], { calls: 1, amount: 1 })
+      deepStrictEqual(h.client._cost.ops['episode.load:audio'], { calls: 1, amount: 5 })
+      strictEqual(h.client._cost.last.action, 'audio')
+      strictEqual(sink.length, 2)
+      ok(!('action' in sink[0]))
+      strictEqual(sink[1].action, 'audio')
+    })
+  })
+
+
+  // A registered secret as the action: what a consumer reads carries it
+  // cleaned, and a rule naming the raw action still decides.
+  describe('action-keys-clean', () => {
+    const SECRET = 'act10n-s3cret-canary'
+    const SECRET_CALL = { $action: SECRET, id: 'e1' }
+    const withSecret = (h: any) => { h.utility.cleanAdd(h.rootctx, SECRET); return h }
+    const leaks = (bucket: any) => Object.keys(bucket).filter((k) => k.includes(SECRET))
+
+    test('rbac: the record carries the action cleaned', { skip: skipWithout('rbac') }, async () => {
+      const h = withSecret(makeClient({ features: [{ name: 'rbac', options: {
+        rules: { ['episode.load:' + SECRET]: 'never' }, permissions: [] } }] }))
+      strictEqual((await h.op({ entity: 'episode', op: 'load', reqmatch: SECRET_CALL })).error.code,
+        'rbac_denied')
+      strictEqual(h.client._rbac.last.action, '[redacted]')
+      ok(!JSON.stringify(h.client._rbac.last).includes(SECRET))
+    })
+
+    test('metrics: a bucket name carries the action cleaned', { skip: skipWithout('metrics') }, async () => {
+      const h = withSecret(makeClient({ features: [{ name: 'metrics' }] }))
+      await h.op({ entity: 'episode', op: 'load', reqmatch: SECRET_CALL })
+      deepStrictEqual(leaks(h.client._metrics.ops), [])
+      strictEqual(h.client._metrics.ops['episode.load:[redacted]'].count, 1)
+    })
+
+    test('cost: a bucket name carries the action cleaned, priced by the raw action', { skip: skipWithout('cost') }, async () => {
+      const h = withSecret(makeClient({ features: [{ name: 'cost', options: {
+        rates: { ['episode.load:' + SECRET]: 7, 'episode.load': 1 } } }] }))
+      await h.op({ entity: 'episode', op: 'load', reqmatch: SECRET_CALL })
+      deepStrictEqual(leaks(h.client._cost.ops), [])
+      deepStrictEqual(h.client._cost.ops['episode.load:[redacted]'], { calls: 1, amount: 7 })
+    })
+
+    test('an action under a sensitive key name is filed and recorded under the mask', {
+      skip: skipWithout('metrics') || skipWithout('cost') || skipWithout('rbac'),
+    }, async () => {
+      const h = makeClient({ options: { clean: { keys: ['action'] } }, features: [
+        { name: 'metrics' },
+        { name: 'cost', options: { rates: { 'episode.load:audio': 5, 'episode.load': 1 } } },
+        { name: 'rbac', options: { rules: { 'episode.load:audio': 'audio' }, permissions: ['audio'] } },
+      ] })
+      strictEqual((await h.op({ entity: 'episode', op: 'load', reqmatch: { $action: 'audio', id: 'e1' } })).ok, true)
+      strictEqual(h.client._rbac.last.required, 'audio')
+      strictEqual(h.client._rbac.last.action, '[redacted]')
+      deepStrictEqual(Object.keys(h.client._metrics.ops), ['episode.load:[redacted]'])
+      deepStrictEqual(h.client._cost.ops['episode.load:[redacted]'], { calls: 1, amount: 5 })
+      ok(null == h.client._cost.ops['episode.load:audio'])
+    })
+
+    test('with clean off the action is kept as given', { skip: skipWithout('metrics') }, async () => {
+      const h = withSecret(makeClient({ features: [{ name: 'metrics' }] }))
+      h.rootctx.cleancfg.active = false
+      await h.op({ entity: 'episode', op: 'load', reqmatch: SECRET_CALL })
+      strictEqual(h.client._metrics.ops['episode.load:' + SECRET].count, 1)
+    })
+  })
+
+
+  // --- one call, one id -----------------------------------------------------
+  if (hasFeature('telemetry') && hasFeature('debug') && hasFeature('audit')) {
+    test('telemetry, debug and audit carry one call\'s context id', async () => {
+      const h = makeClient({ features: [{ name: 'telemetry' }, { name: 'debug' }, { name: 'audit' }] })
+      await h.op({ op: 'load' })
+      await h.op({ op: 'list' })
+      const ids = (recs: any[]) => recs.map((rec: any) => rec.correlationId)
+      const calls = ids(h.client._audit.records)
+      strictEqual(calls.length, 2)
+      ok(calls.every((id: any) => 'string' === typeof id && '' !== id), JSON.stringify(calls))
+      ok(calls[0] !== calls[1])
+      deepStrictEqual(ids(h.client._telemetry.spans), calls)
+      deepStrictEqual(ids(h.client._debug.entries), calls)
+    })
+  }
 
 
   // --- clienttrack ----------------------------------------------------------
@@ -715,7 +1034,9 @@ describe('feature', () => {
     test('default id generation and no exporter', async () => {
       const h = makeClient({ features: [{ name: 'telemetry' }] })
       await h.op({ op: 'load' })
-      ok(/^t/.test(h.client._telemetry.spans[0].traceId))
+      const span = h.client._telemetry.spans[0]
+      ok(/^[0-9a-f]{32}$/.test(span.traceId) && !/^0+$/.test(span.traceId), span.traceId)
+      ok(/^[0-9a-f]{16}$/.test(span.spanId) && !/^0+$/.test(span.spanId), span.spanId)
     })
   })
 
@@ -925,7 +1246,7 @@ describe('feature', () => {
     })
 
     test('the test transport aborts a request in flight', async () => {
-      const sdk = ElementdemoSDK.test({ net: { latency: 2000 } })
+      const sdk = ElementdemoSDK.test({ net: { latency: { min: 2000, max: 2000 } } })
       const ac = new AbortController()
       const reason = new Error('stop')
       setTimeout(() => ac.abort(reason), 20)

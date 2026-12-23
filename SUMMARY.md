@@ -132,7 +132,7 @@ Features supply behaviour around API calls, such as request handling, diagnostic
 - `paging`: Pagination signals for list operations
 - `ratelimit`: Client-side rate limiting via a token bucket
 - `retry`: Automatic retry of transient failures with exponential backoff
-- `secrets`: Secret access: resolve the API credential through a provider chain, and exchange a refresh token for short-lived access tokens
+- `secrets`: Secret access: resolve the API credential through a provider chain, and exchange a refresh token or client credentials for short-lived access tokens
 - `test`: In-memory mock transport for testing without a live server
 - `timeout`: Per-request timeout with transport abort
 

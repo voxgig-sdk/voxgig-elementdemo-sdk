@@ -105,7 +105,8 @@ public class GroupEntityTest {
     featureOpts.put("streaming", streamingOpts);
     streamingActive.put("feature", featureOpts);
 
-    RunnerSupport.EntityTestSetup setup = groupBasicSetup(streamingActive);
+    RunnerSupport.EntityTestSetup setup =
+        groupBasicSetup(hasFeature("streaming") ? streamingActive : null);
     Assumptions.assumeFalse(setup.live,
         "stream test streams the seeded fixture data (unit mode only)");
 
@@ -135,7 +136,7 @@ public class GroupEntityTest {
   }
 
   static boolean hasFeature(String name) {
-    Map<String, Object> fm = Helpers.toMapAny(Config.makeConfig().get("feature"));
+    Map<String, Object> fm = Helpers.toMapAny(Config.sharedConfig().get("feature"));
     return fm != null && fm.get(name) != null;
   }
 
@@ -170,8 +171,8 @@ public class GroupEntityTest {
         .collect(Collectors.toList());
 
     if (hasFeature("rbac")) {
-      ElementdemoSDK denied = ElementdemoSDK.testSDK(null,
-          Struct.jm("feature", Struct.jm("rbac", Struct.jm("active", true, "deny", true))));
+      ElementdemoSDK denied = ElementdemoSDK.testSDK(null, RunnerSupport.atPath(
+          Struct.jm("feature", Struct.jm("rbac", Struct.jm("active", true, "deny", true)))));
       SdkError denyerr = assertThrows(SdkError.class, () ->
           denied.group(null).stream("list", null, null).collect(Collectors.toList()));
       assertEquals("rbac_denied", denyerr.code);
@@ -192,7 +193,7 @@ public class GroupEntityTest {
   @Test
   public void unexpected() {
     FailHook hook = new FailHook();
-    ElementdemoSDK client = new ElementdemoSDK(Struct.jm(
+    ElementdemoSDK client = RunnerSupport.extendedClient(Struct.jm(
         "feature", Struct.jm("test", Struct.jm("active", true)),
         "extend", Struct.jt(hook)));
 
@@ -209,8 +210,8 @@ public class GroupEntityTest {
   @Test
   public void validate() {
     Assumptions.assumeTrue(hasFeature("validate"), "feature not present in this SDK: validate");
-    ElementdemoSDK client = ElementdemoSDK.testSDK(null,
-        Struct.jm("feature", Struct.jm("validate", Struct.jm("active", true))));
+    ElementdemoSDK client = ElementdemoSDK.testSDK(null, RunnerSupport.atPath(
+        Struct.jm("feature", Struct.jm("validate", Struct.jm("active", true)))));
     SdkError err = assertThrows(SdkError.class, () ->
         client.group(null).list(Struct.jm("cas", 1), null));
     assertEquals("validate_failed", err.code);
@@ -232,7 +233,7 @@ public class GroupEntityTest {
     Map<String, Object> options = new LinkedHashMap<>();
     options.put("entity", entityData.get("existing"));
 
-    ElementdemoSDK client = ElementdemoSDK.testSDK(options, extra);
+    ElementdemoSDK client = ElementdemoSDK.testSDK(options, RunnerSupport.atPath(extra));
 
     // Generate idmap via transform, matching TS pattern.
     List<Object> idnames = new ArrayList<>();
@@ -270,18 +271,20 @@ public class GroupEntityTest {
       // client; the generated fields below overwrite anything they name.
       Map<String, Object> liveOpts =
           new LinkedHashMap<>(RunnerSupport.liveClientOptions());
-      liveOpts.put("apikey", env.get("ELEMENTDEMO_APIKEY"));
+      liveOpts.putAll(RunnerSupport.credential(env.get("ELEMENTDEMO_APIKEY")));
       Map<String, Object> serveropt = new LinkedHashMap<>();
       serveropt.put("account_id", env.get("ELEMENTDEMO_SERVER_ACCOUNT_ID"));
-      liveOpts.put("server", serveropt);
+      Map<String, Object> serverwrap = new LinkedHashMap<>();
+      serverwrap.put("variable", serveropt);
+      liveOpts.put("server", serverwrap);
       // An empty map, not a null one: merge answers null when its last
       // entry is null, and basicSetup is normally called with no extras -
-      // so a bare null silently discarded the apikey and server values
+      // so a bare null silently discarded the credential and server values
       // above.
       Map<String, Object> extraOpts =
           extra == null ? new LinkedHashMap<>() : extra;
       Object mergedOpts = Struct.merge(Struct.jt(liveOpts, extraOpts));
-      client = new ElementdemoSDK(Helpers.toMapAny(mergedOpts));
+      client = new ElementdemoSDK(RunnerSupport.atPath(Helpers.toMapAny(mergedOpts)));
     }
 
     RunnerSupport.EntityTestSetup setup = new RunnerSupport.EntityTestSetup();

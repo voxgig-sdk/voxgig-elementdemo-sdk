@@ -4,8 +4,12 @@ from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
 from projectname_sdk.core.utility_type import ProjectNameUtility
 from projectname_sdk.core.spec import ProjectNameSpec
 from projectname_sdk.core import helpers
-from projectname_sdk.utility.prepare_method import allowed
+from projectname_sdk.utility.option import (
+    DERIVED, OPTION, allows, feature_option, feature_path, listed, option)
+from projectname_sdk.utility.param import direct_params
 from projectname_sdk.utility.result_body import unreadable_body
+from projectname_sdk.utility.media import header_value, is_binary_response
+from projectname_sdk.core.binary_source import BinarySource, ClientBinary, binary
 
 # Load utility registration (populates Utility._registrar)
 from projectname_sdk.utility import register
@@ -16,13 +20,16 @@ from projectname_sdk.features import _has_feature, _make_feature
 
 
 class ProjectNameSDK:
-    # The options hold the credential. A slot keeps them reachable as
-    # `client.options` and out of `vars(client)` and every attribute dump;
-    # the dict entry keeps the instance open for everything else.
+    # The options hold the credential. A slot keeps the map the client reads
+    # out of `vars(client)` and every attribute dump; the dict entry keeps the
+    # instance open for everything else.
     __slots__ = ("_options", "__dict__")
 
     def __init__(self, options=None):
         self.mode = "live"
+        # Builds the file sources a binary field or a raw body takes, per client:
+        # the stream and path sources belong to the binary feature.
+        self.binary = ClientBinary(self)
         self.features = []
         self._options = None
 
@@ -40,73 +47,89 @@ class ProjectNameSDK:
             "shared": {},
         }, None)
 
-        self.options = utility.make_options(self._rootctx)
+        opts = utility.make_options(self._rootctx)
+        self._options = opts
 
-        if vs.getpath(self.options, "feature.test.active") is True:
+        rootctx = self._rootctx
+
+        if feature_option(rootctx, "test", "active") is True:
             self.mode = "test"
 
-        self._rootctx.options = self.options
+        self._rootctx.options = vs.clone(opts)
+        self._rootctx.fix_options()
 
         # Add features in the resolved order (make_options puts an explicit
         # list order first, else defaults to test-first). Ordering matters: the
         # `test` feature installs the base mock transport and the features
         # whose model declares `transport: 'wrap'` wrap whatever is
         # current, so `test` must be added before them to sit at the base.
-        # Extension feature INSTANCES come from the RAW construction
-        # options - extend is consumed exactly once, here. make_options
-        # strips the key before cloning (vs.clone flattens arbitrary
-        # objects), so self.options never carries the instances.
-        feature_opts = helpers.to_map(vs.getprop(self.options, "feature"))
-        extend = options.get("extend") if isinstance(options, dict) else None
+        # Extension feature INSTANCES are held by the option table as the
+        # caller gave them: make_options keeps them out of self.options, as
+        # vs.clone flattens arbitrary objects.
+        extend = option(rootctx, OPTION.get("extend"))
         if not isinstance(extend, list):
             extend = []
-        if feature_opts is not None:
-            featureorder = vs.getpath(self.options, "__derived__.featureorder")
-            if isinstance(featureorder, list):
-                for fname in featureorder:
-                    fopts = helpers.to_map(feature_opts.get(fname))
-                    if fopts is not None and fopts.get("active") is True:
-                        # An active name with no generated feature class is
-                        # legal when an extend-supplied instance carries that
-                        # name (station's adopt path): the instance is added
-                        # below, positioned by its own __after__ entry, so
-                        # skip it here rather than add a BaseFeature stray
-                        # that would silently shift feature positions.
-                        if not _has_feature(fname) and any(
-                            fname == (f.get("name") if isinstance(f, dict)
-                                      else getattr(f, "name", None))
-                            for f in extend
-                        ):
-                            continue
-                        utility.feature_add(self._rootctx, _make_feature(fname))
+        def fname_of(f):
+            return f.get("name") if isinstance(f, dict) else getattr(f, "name", None)
 
-        # Add extension features.
+        placed = []
+        featureorder = option(rootctx, DERIVED["featureorder"])
+        for fname in featureorder if isinstance(featureorder, list) else []:
+            if feature_option(rootctx, fname, "active") is True:
+                # An active name with no generated feature class is
+                # legal when an extend-supplied instance carries that
+                # name (station's adopt path): the instance takes the
+                # slot the order gives its name.
+                carried = None if _has_feature(fname) else next(
+                    (f for f in extend if fname == fname_of(f)), None)
+                if carried is not None:
+                    placed.append(carried)
+                    utility.feature_add(self._rootctx, carried)
+                    continue
+                utility.feature_add(self._rootctx, _make_feature(fname))
+
+        # An extend feature is active by its option, else by its own flag.
+        def ext_active(f):
+            name = fname_of(f)
+            fa = None if name is None else feature_option(rootctx, name, "active")
+            if fa is not None:
+                return fa is True
+            own = f.get("active") if isinstance(f, dict) else getattr(f, "active", None)
+            return own is True
+
         for f in extend:
+            if any(f is p for p in placed) or not ext_active(f):
+                continue
             if isinstance(f, dict) or (hasattr(f, "get_name") and callable(f.get_name)):
                 utility.feature_add(self._rootctx, f)
 
-        # Initialize features.
-        for f in self.features:
+        # A signer wraps the base transport wherever it sits in the order: it
+        # inits after the last base feature and before every wrapping one.
+        def role(f):
+            name = f.get("name") if isinstance(f, dict) else getattr(f, "name", None)
+            return None if name is None else vs.getpath(config, ["feature", name, "transport"])
+        rest = [f for f in self.features if "sign" != role(f)]
+        roles = [role(f) for f in rest]
+        at = len(roles) - roles[::-1].index("base") if "base" in roles else 0
+        signers = [f for f in self.features if "sign" == role(f)]
+        for f in rest[:at] + signers + rest[at:]:
             utility.feature_init(self._rootctx, f)
 
         utility.feature_hook(self._rootctx, "PostConstruct")
 
     @property
     def options(self):
-        return self._options
-
-    @options.setter
-    def options(self, value):
-        self._options = value
-
-    def __repr__(self):
-        return "ProjectNameSDK(mode=" + repr(self.mode) + ")"
-
-    def options_map(self):
-        out = vs.clone(self.options)
+        """A copy of the options as construction validated them, made on each
+        read; the property takes no assignment. The client reads each one
+        once, at construction, from a map of its own, so build another client
+        for other options."""
+        out = vs.clone(self._options)
         if isinstance(out, dict):
             return out
         return {}
+
+    def __repr__(self):
+        return "ProjectNameSDK(mode=" + repr(self.mode) + ")"
 
     def get_utility(self):
         return ProjectNameUtility.copy(self._utility)
@@ -131,7 +154,6 @@ class ProjectNameSDK:
         }, self._rootctx)
 
         # #SecretsResolve
-        options = self.options
 
         path = vs.getprop(fetchargs, "path") or ""
         if not isinstance(path, str):
@@ -142,28 +164,26 @@ class ProjectNameSDK:
             method = "GET"
         method = method.upper()
 
-        allow_method = vs.getpath(options, "allow.method")
-        if not allowed(allow_method, method):
+        if not allows(option(ctx, DERIVED["allowmethod"]), method):
             raise ctx.make_error("spec_method_allow",
-                'Method "' + method +
-                '" not allowed by SDK option allow.method value: "' + str(allow_method) + '"')
+                'Method "' + method + '" not allowed by SDK option ' +
+                OPTION["allow.method"]["path"] + ' value: "' +
+                listed(option(ctx, OPTION["allow.method"])) + '"')
 
-        params = helpers.to_map(vs.getprop(fetchargs, "params"))
-        if params is None:
-            params = {}
+        params = direct_params(ctx, path, helpers.to_map(vs.getprop(fetchargs, "params")))
         query = helpers.to_map(vs.getprop(fetchargs, "query"))
         if query is None:
             query = {}
 
         headers = utility.prepare_headers(ctx)
 
-        base = vs.getprop(options, "base") or ""
+        base = option(ctx, OPTION["base"]) or ""
         if not isinstance(base, str):
             base = ""
-        prefix = vs.getprop(options, "prefix") or ""
+        prefix = option(ctx, OPTION["path.prefix"]) or ""
         if not isinstance(prefix, str):
             prefix = ""
-        suffix = vs.getprop(options, "suffix") or ""
+        suffix = option(ctx, OPTION["path.suffix"]) or ""
         if not isinstance(suffix, str):
             suffix = ""
 
@@ -213,15 +233,16 @@ class ProjectNameSDK:
 
     # Is this raw-access op permitted by the SDK's allow.op option?
     def _op_allowed(self, op):
-        return allowed(vs.getpath(self.options, "allow.op"), op)
+        return allows(option(self._rootctx, DERIVED["allowop"]), op)
 
     def _op_denied(self, op):
-        allow_op = vs.getpath(self.options, "allow.op")
+        allow_op = option(self._rootctx, OPTION["allow.op"])
         return {
             "ok": False,
             "err": Exception(
                 "ProjectNameSDK: " + op + ": operation not allowed by"
-                ' SDK option allow.op value: "' + str(allow_op) + '"'),
+                " SDK option " + OPTION["allow.op"]["path"] +
+                ' value: "' + listed(allow_op) + '"'),
         }
 
     # Ungated request path shared by direct and graphql, each of which checks
@@ -297,6 +318,11 @@ class ProjectNameSDK:
                 "headers": headers,
                 "data": json_data,
             }
+            # Bytes are not text: decoding them would invent characters.
+            text = "" if no_body else vs.getprop(fetched, "body")
+            if isinstance(text, str) and \
+                    not is_binary_response(None, header_value(headers, "content-type")):
+                out["text"] = text
             if body_err is not None:
                 out["err"] = utility.clean(ctx, body_err)
             return out
@@ -363,7 +389,10 @@ class ProjectNameSDK:
             testopts = {}
         testopts["active"] = True
 
-        vs.setpath(sdkopts, "feature.test", testopts)
+        # Each test option goes where the model puts it.
+        vs.setpath(sdkopts, OPTION["feature"]["path"] + ".test", {})
+        for key, val in testopts.items():
+            vs.setpath(sdkopts, feature_path("test", key), val)
 
         sdk = cls(sdkopts)
         sdk.mode = "test"

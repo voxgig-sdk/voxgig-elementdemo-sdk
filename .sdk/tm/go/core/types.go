@@ -60,3 +60,65 @@ type FetcherFunc func(ctx *Context, fullurl string, fetchdef map[string]any) (an
 //
 // Deprecated: use ElementdemoEntityBase.
 type ElementdemoEntity = ElementdemoEntityBase
+
+// OptionEntry is one option as the generated table (schema.go's OPTION) holds it.
+type OptionEntry struct {
+	Slot     int            `json:"slot"`
+	Path     string         `json:"path"`
+	Home     string         `json:"home,omitempty"`
+	Was      []string       `json:"was"`
+	Active   bool           `json:"active"`
+	Required bool           `json:"required"`
+	Secret   bool           `json:"secret"`
+	Retired  *string        `json:"retired,omitempty"`
+	Unused   *string        `json:"unused,omitempty"`
+	Default  any            `json:"default,omitempty"`
+	Earlier  *OptionEarlier `json:"earlier,omitempty"`
+	Feature  string         `json:"feature,omitempty"`
+	Key      string         `json:"key,omitempty"`
+
+	derive func(options map[string]any) any
+}
+
+// OptionEarlier is a former form of an option, refused with Code and Text.
+type OptionEarlier struct {
+	At   string `json:"at"`
+	From string `json:"from"`
+	Code string `json:"code"`
+	Text string `json:"text"`
+}
+
+// ParamDef is one entry of a point's args.params, as the model declares it.
+type ParamDef struct {
+	Name    string
+	Orig    string
+	Type    string
+	Kind    string
+	Reqd    bool
+	Example any
+}
+
+func ToParamDef(v any) *ParamDef {
+	m := ToMapAny(v)
+	if m == nil {
+		return nil
+	}
+	pd := &ParamDef{Example: m["example"]}
+	pd.Name, _ = m["name"].(string)
+	pd.Orig, _ = m["orig"].(string)
+	pd.Type, _ = m["type"].(string)
+	pd.Kind, _ = m["kind"].(string)
+	pd.Reqd, _ = m["reqd"].(bool)
+	return pd
+}
+
+func ParamDefs(point map[string]any) []*ParamDef {
+	list, _ := ToMapAny(point["args"])["params"].([]any)
+	out := make([]*ParamDef, 0, len(list))
+	for _, entry := range list {
+		if pd := ToParamDef(entry); pd != nil {
+			out = append(out, pd)
+		}
+	}
+	return out
+}

@@ -1,13 +1,18 @@
 # Elementdemo SDK metrics feature
 
 from __future__ import annotations
+import copy
+import threading
 import time
 
 from projectname_sdk.feature.base_feature import ElementdemoBaseFeature
+from projectname_sdk.utility.transfer import transfer_moved
+from projectname_sdk.utility.op_key import op_file_key
 
 
 # Statistics capture. Records per-operation counters and latency for every
-# call: totals plus a breakdown keyed by `<entity>.<op>`. Timing starts at
+# call: totals plus a breakdown keyed by `<entity>.<op>`, or
+# `<entity>.<op>:<action>` for a custom action. Timing starts at
 # endpoint resolution (PrePoint) and stops when the call returns (PreDone)
 # or fails (PreUnexpected). Aggregates live on `client._metrics`. The clock
 # is injectable (`now`) for deterministic tests.
@@ -19,6 +24,8 @@ class ElementdemoMetricsFeature(ElementdemoBaseFeature):
         self.active = True
         self.client = None
         self.options = {}
+        # The client._metrics record changes under the lock.
+        self._lock = threading.Lock()
 
     def init(self, ctx, options):
         self.client = ctx.client
@@ -67,17 +74,40 @@ class ElementdemoMetricsFeature(ElementdemoBaseFeature):
         dur = max(0, self._now() - start)
 
         metrics = self.client._metrics
-        key = "_"
-        if ctx.op is not None:
-            key = (ctx.op.entity or "_") + "." + (ctx.op.name or "_")
+        key = op_file_key(ctx)
+        moved = transfer_moved(ctx)
+        sink = self.options.get("sink")
 
-        op_bucket = metrics["ops"].get(key)
-        if op_bucket is None:
-            op_bucket = {"count": 0, "ok": 0, "err": 0, "totalMs": 0, "maxMs": 0}
-            metrics["ops"][key] = op_bucket
+        with self._lock:
+            op_bucket = metrics["ops"].get(key)
+            if op_bucket is None:
+                op_bucket = {"count": 0, "ok": 0, "err": 0, "totalMs": 0, "maxMs": 0}
+                metrics["ops"][key] = op_bucket
 
-        self._bump(metrics["total"], ok, dur)
-        self._bump(op_bucket, ok, dur)
+            self._bump(metrics["total"], ok, dur)
+            self._bump(op_bucket, ok, dur)
+
+            if moved is not None and isinstance(moved.get("bytes"), int):
+                way = "read" if moved["direction"] == "read" else "written"
+                for bucket in (metrics["total"], op_bucket):
+                    tally = bucket.setdefault("bytes", {"read": 0, "written": 0})
+                    tally[way] += moved["bytes"]
+
+            # The sink reads copies taken under the lock.
+            counted = copy.deepcopy(metrics) if callable(sink) else None
+
+        if counted is not None:
+            try:
+                sink(self._counters(ctx, counted))
+            except Exception:
+                pass
+
+    # Each bucket is cleaned on its own, so a sensitive word in an operation
+    # name cannot mask the counters filed under it.
+    def _counters(self, ctx, metrics):
+        clean = ctx.utility.clean
+        ops = {name: clean(ctx, bucket) for name, bucket in metrics["ops"].items()}
+        return {"total": clean(ctx, metrics["total"]), "ops": ops}
 
     def _bump(self, bucket, ok, dur):
         bucket["count"] += 1

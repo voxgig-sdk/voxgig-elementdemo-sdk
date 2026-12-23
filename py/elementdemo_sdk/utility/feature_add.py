@@ -1,7 +1,13 @@
 # Elementdemo SDK utility: feature_add
 
+from __future__ import annotations
+from typing import TYPE_CHECKING, Any
 
-def feature_add_util(ctx, f):
+if TYPE_CHECKING:
+    from elementdemo_sdk.core.context import ElementdemoContext
+
+
+def feature_add_util(ctx: ElementdemoContext, f: Any) -> None:
     client = ctx.client
     features = client.features
 

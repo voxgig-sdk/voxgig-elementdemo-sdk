@@ -1,5 +1,5 @@
 
-import { cmp, Content, isAuthActive, envName, entityIdField, entityOps, goModule, listMatchArg, matchExampleItems, litString, requestExampleItems, sendsId, fact } from '@voxgig/sdkgen'
+import { cmp, Content, entityIdField, entityOps, listMatchArg, matchExampleItems, litString, requestExampleItems, sendsId, fact, entityListVar } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -7,7 +7,9 @@ import {
   nom,
 } from '@voxgig/apidef'
 
-import { exampleValue, goVarName } from './utility_go'
+import { exampleValue, goVarName, quickClient } from './utility_go'
+
+import { LANG, goModule } from './Language_go'
 
 
 const ReadmeQuick = cmp(function ReadmeQuick(props: any) {
@@ -18,23 +20,9 @@ const ReadmeQuick = cmp(function ReadmeQuick(props: any) {
 
   const exampleEntity = Object.values(entity).find((e: any) => e.active !== false) as any
 
-  const authActive = isAuthActive(model)
-  
-  // Server variables (a templated server URL) are REQUIRED at construction
-  // - the SDK refuses rather than request a URL with a literal
-  // {account_id} in it - so a quickstart that omits them is a quickstart
-  // that fails on its first line.
-  const svars = fact(model.main[KIT], 'server').filter((v: any) => v.required)
-  const goServerField = 0 === svars.length ? '' :
-    `\n        "server": map[string]any{` +
-    svars.map((v: any) => `\n            "${v.name}": "<${v.name}>",`).join('') +
-    `\n        },`
-
-  const ctor = authActive
-    ? `sdk.New${model.const.Name}SDK(map[string]any{\n        "apikey": os.Getenv("${envName(model)}_APIKEY"),${fact(model.main[KIT], 'auth').secret ? `\n        "secret": os.Getenv("${envName(model)}_SECRET"),` : ''}${goServerField}\n    })`
-    : ('' === goServerField
-      ? `sdk.New()`
-      : `sdk.New${model.const.Name}SDK(map[string]any{${goServerField}\n    })`)
+  const showKey = fact(model.main[KIT], 'quick').readme.key
+  const showSecret = showKey && fact(model.main[KIT], 'auth').secret
+  const ctor = quickClient(model, showKey, showSecret, '    ')
 
   const body: string[] = []
   let usesFmt = false
@@ -61,7 +49,7 @@ const ReadmeQuick = cmp(function ReadmeQuick(props: any) {
         ? (required.length ? required : items.slice(0, 2))
         : required.concat(optional).slice(0, Math.max(2, required.length))
       return chosen.map((it: any) =>
-        `${litString('go', it.name)}: ${exampleValue(exampleEntity, exampleEntity.op[opname], it.name, 'example_' + it.name)}`)
+        `${litString(LANG, it.name)}: ${exampleValue(exampleEntity, exampleEntity.op[opname], it.name, 'example_' + it.name)}`)
     }
 
     // The full REQUIRED match for load/remove (id first, then parent path
@@ -73,18 +61,18 @@ const ReadmeQuick = cmp(function ReadmeQuick(props: any) {
           (a.name === idF ? 0 : 1) - (b.name === idF ? 0 : 1))
       return 0 < matchItems.length
         ? `map[string]any{${matchItems.map((it: any) =>
-          `${litString('go', it.name)}: ${exampleValue(exampleEntity, exampleEntity.op[opname], it.name,
+          `${litString(LANG, it.name)}: ${exampleValue(exampleEntity, exampleEntity.op[opname], it.name,
             it.name === idF ? 'example_id' : 'example_' + it.name)}`).join(', ')}}`
         : 'nil'
     }
 
     if (opnames.includes('list')) {
       body.push(`    // List ${eLower} records — the value is a []any of entities, one per record.`)
-      body.push(`    ${eLower}s, err := client.${eName}(nil).List(${listMatchArg('go', exampleEntity)}, nil)`)
+      body.push(`    ${entityListVar(eLower, LANG)}, err := client.${eName}(nil).List(${listMatchArg(LANG, exampleEntity)}, nil)`)
       body.push(`    if err != nil {`)
       body.push(`        panic(err)`)
       body.push(`    }`)
-      body.push(`    for _, item := range ${eLower}s.([]any) {`)
+      body.push(`    for _, item := range ${entityListVar(eLower, LANG)}.([]any) {`)
       body.push(`        fmt.Println(item.(sdk.Entity).Data())`)
       body.push(`    }`)
       body.push(``)
@@ -117,7 +105,7 @@ const ReadmeQuick = cmp(function ReadmeQuick(props: any) {
       // The id member (when the entity has an id-like key) plus example
       // patch fields — the same shape that generates the op's request data.
       const updateMembers = (sendsId(exampleEntity, 'update', idF)
-        ? [`${litString('go', idF)}: ${exampleValue(exampleEntity, exampleEntity.op.update, idF, 'example_id')}`]
+        ? [`${litString(LANG, idF)}: ${exampleValue(exampleEntity, exampleEntity.op.update, idF, 'example_id')}`]
         : []).concat(exampleFields('update'))
       body.push(`    // Update a ${eLower}.`)
       body.push(`    updated, err := client.${eName}(nil).Update(map[string]any{${updateMembers.join(', ')}}, nil)`)
@@ -131,7 +119,7 @@ const ReadmeQuick = cmp(function ReadmeQuick(props: any) {
 
     if (opnames.includes('patch')) {
       const patchMembers = (sendsId(exampleEntity, 'patch', idF)
-        ? [`${litString('go', idF)}: ${exampleValue(exampleEntity, exampleEntity.op.patch, idF, 'example_id')}`]
+        ? [`${litString(LANG, idF)}: ${exampleValue(exampleEntity, exampleEntity.op.patch, idF, 'example_id')}`]
         : []).concat(exampleFields('patch'))
       body.push(`    // Patch a ${eLower}: only the fields given are sent.`)
       body.push(`    patched, err := client.${eName}(nil).Patch(map[string]any{${patchMembers.join(', ')}}, nil)`)
@@ -161,7 +149,7 @@ const ReadmeQuick = cmp(function ReadmeQuick(props: any) {
 
   const imports: string[] = []
   if (usesFmt) imports.push(`    "fmt"`)
-  if (authActive) imports.push(`    "os"`)
+  if (ctor.includes('os.Getenv(')) imports.push(`    "os"`)
   imports.push(`    sdk "${gomodule}"`)
 
   let program = `package main

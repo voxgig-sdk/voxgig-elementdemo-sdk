@@ -2,9 +2,12 @@ package utility
 
 import (
 	"io"
+	"strconv"
 	"strings"
 
 	vs "github.com/voxgig/struct"
+
+	"GOMODULE/core"
 )
 
 // The media types a point declares: `response` (the model's `rs`) for the
@@ -19,6 +22,34 @@ func IsJSONMedia(media string) bool {
 }
 
 // The declared JSON type alone, else every declared type in model order; "" without a body.
+// Every response type a point declares, in model order.
+func declaredMedia(point map[string]any) []string {
+	res := vs.GetProp(point, "response")
+	types := []string{}
+	if media, ok := vs.GetProp(res, "media").(string); ok && "" != media {
+		types = append(types, media)
+	}
+	if alts, ok := vs.GetProp(res, "alternatives").([]any); ok {
+		for _, alt := range alts {
+			if m, ok := vs.GetProp(alt, "media").(string); ok && "" != m {
+				types = append(types, m)
+			}
+		}
+	}
+	return types
+}
+
+// The declared type a call names with ctrl.accept, in its declared spelling.
+func chosenMedia(point map[string]any, accept string) string {
+	want := strings.ToLower(strings.TrimSpace(accept))
+	for _, media := range declaredMedia(point) {
+		if want == strings.ToLower(media) {
+			return media
+		}
+	}
+	return ""
+}
+
 func acceptOf(point map[string]any) string {
 	res := vs.GetProp(point, "response")
 	media, _ := vs.GetProp(res, "media").(string)
@@ -55,7 +86,7 @@ func requestBody(point map[string]any, body any) any {
 		return body
 	}
 	if vs.IsNode(body) || isJSONRequest(point) {
-		return vs.Jsonify(body)
+		return vs.Jsonify(body, map[string]any{"indent": 0})
 	}
 	return body
 }
@@ -93,19 +124,39 @@ func mediaHeaders(point map[string]any, headers map[string]any) map[string]any {
 	return headers
 }
 
-// Bytes, a reader or a string, sent as they are. A reader is read here, once,
-// before the first attempt, so that a retry sends the same bytes again.
-func rawBody(reqdata map[string]any) any {
-	if nil == reqdata {
+// Bytes, a source's bytes, a reader or a string, sent as they are. A reader
+// is read once, before the first attempt, so a retry sends the same bytes.
+func rawBody(ctx *core.Context, sources map[string]any) any {
+	if nil == sources {
 		return nil
 	}
-	body := reqdata[rawBodyKey]
+	body := sources[rawBodyKey]
+	if src, ok := core.AsSource(body); ok {
+		return src.Data
+	}
 	if r, ok := body.(io.Reader); ok {
-		data, err := io.ReadAll(r)
-		if err != nil {
-			return err
-		}
-		return data
+		return readWithin(ctx, r)
 	}
 	return body
+}
+
+// A caller's bare reader is read into memory before it is sent, within
+// maxBuffer: past it the read stops and the reader is closed, before any
+// request. A source the binary feature streams is never read here.
+func readWithin(ctx *core.Context, r io.Reader) any {
+	max := core.NumericOption(core.Option(ctx, core.OPTION["limit.buffer"]), 16777216, 0)
+	data, err := io.ReadAll(io.LimitReader(r, max+1))
+	if int64(len(data)) > max {
+		if closer, ok := r.(io.Closer); ok {
+			closer.Close()
+		}
+		return ctx.MakeError("binary_too_large", "A stream given as the body is read into memory "+
+			"before it is sent, and this one is longer than "+core.OptionPath("limit.buffer")+" ("+
+			strconv.FormatInt(max, 10)+" bytes): send it as client.Binary.Stream(...), which the "+
+			"binary feature streams.")
+	}
+	if err != nil {
+		return err
+	}
+	return data
 }

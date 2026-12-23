@@ -1,11 +1,15 @@
 # Elementdemo SDK utility: transform_response
 
 from __future__ import annotations
+from typing import TYPE_CHECKING, Any
 from elementdemo_sdk.utility.voxgig_struct import voxgig_struct as vs
 from elementdemo_sdk.core.helpers import to_map
 
+if TYPE_CHECKING:
+    from elementdemo_sdk.core.context import ElementdemoContext
 
-def transform_response_util(ctx):
+
+def transform_response_util(ctx: ElementdemoContext) -> Any:
     spec = ctx.spec
     result = ctx.result
     point = ctx.point

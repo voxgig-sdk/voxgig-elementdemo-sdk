@@ -17,7 +17,8 @@ const REFRESH_TOKEN = process.env.REFRESH_TOKEN || 'rt-elementdemo-dev-refresh-t
 
 // The account-scoped base every API call below is relative to. This is
 // exactly the URL a generated SDK builds from the OpenAPI server template
-// `http://localhost:8902/api/{account_id}` and its `account_id` option.
+// `http://localhost:8902/api/{account_id}` and its
+// `server.variable.account_id` option.
 const API_URL = `${BASE_URL}/api/${ACCOUNT_ID}`
 
 let accessToken: string | null = null
@@ -49,7 +50,7 @@ async function refreshAccessToken(): Promise<string> {
 // server, and this script makes far more than four — so a 401 is retried
 // ONCE against a freshly bought token. That single retry is the entire
 // client-side obligation this API's auth imposes, and it is what the
-// generated SDK's tokenauth feature does for a caller.
+// generated SDK's secrets feature does for a caller.
 //
 // One retry, not a loop: a second 401 on a token just issued means the
 // credential or the account is wrong, and looping would turn a clear

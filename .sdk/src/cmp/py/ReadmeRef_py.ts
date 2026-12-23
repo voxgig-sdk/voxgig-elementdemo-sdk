@@ -1,11 +1,15 @@
 
-import { cmp, each, Content, canonToType, canonKey, canonScalarKey, File, isAuthActive, entityIdField, safeVarName, exampleVarName, entityOps, bodyNote, listMatchArg, entityClassName, entityCollection, matchExampleItems, litString, requestExampleItems, featureDocs, fact, clientOptions, requiredItems } from '@voxgig/sdkgen'
-import { ReadmeRefFeatures } from '@voxgig/sdkgen'
+import { cmp, each, Content, codecTier, canonToType, canonKey, canonScalarKey, File, isAuthActive, entityIdField, safeVarName, exampleVarName, entityOps, bodyNote, listMatchArg, entityClassName, entityCollection, matchExampleItems, litString, requestExampleItems, featureDocs, fact, optionDocs, requiredItems } from '@voxgig/sdkgen'
+import { ReadmeRefFeatures, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers } from '@voxgig/sdkgen'
 
 import {
   KIT,
   getModelPath,
 } from '@voxgig/apidef'
+
+import { fileLang } from './fileexample_py'
+
+import { LANG } from './Language_py'
 
 
 // A type-correct, JSON-serialisable Python literal — never an Ellipsis (`...`),
@@ -18,7 +22,7 @@ function pyLit(type: any, placeholder: string = 'example'): string {
   if ('BOOLEAN' === k) return 'True'
   if ('ARRAY' === k) return '[]'
   if ('OBJECT' === k) return '{}'
-  return litString('py', placeholder)
+  return litString(LANG, placeholder)
 }
 
 
@@ -80,9 +84,8 @@ Complete API reference for the ${model.Name} ${target.title} SDK.
 
 `)
 
-    const OPTION_KIND: Record<string, string> = { string: 'str', map: 'dict', list: 'list' }
-    const optionRows = clientOptions(model)
-      .map((o: any) => '| `options["' + o.name + '"]` | `' + OPTION_KIND[o.kind] + '` | ' + o.desc + ' |\n').join('')
+    const listed = 0 === optionDocs(model, [], target).length ? '' :
+      ', listed under [Client options](#client-options)'
 
     Content(`\`\`\`python
 from ${model.const.Name.toLowerCase()}_sdk import ${model.const.Name}SDK
@@ -96,9 +99,10 @@ Create a new SDK client instance.
 
 | Name | Type | Description |
 | --- | --- | --- |
-| \`options\` | \`dict\` | SDK configuration options. |
-${optionRows}
+| \`options\` | \`dict\` | SDK configuration options${listed}. |
 `)
+
+    ReadmeRefServers({ target })
 
 
     Content(`
@@ -126,15 +130,17 @@ client = ${model.const.Name}SDK.test()
     publishedEntities.map((ent: any) => {
       Content(`#### \`${ent.Name}(data=None)\`
 
-Create a new \`${entityClassName(ent, entityCollection(model))}\` instance. Pass \`None\` for no initial data.
+Create a new \`${entityClassName(ent, entityCollection(model))}\` instance. Pass \`None\` for none.
+Its \`active\` member is an entity option; any other member starts the
+entity's match, such as a parent path parameter.
 
 `)
     })
 
 
-    Content(`#### \`options_map() -> dict\`
+    Content(`#### \`options -> dict\`
 
-Return a deep copy of the current SDK options.
+A property: a deep copy of the current SDK options, made on each read.
 
 #### \`get_utility() -> Utility\`
 
@@ -142,7 +148,7 @@ Return a copy of the SDK utility object.
 
 #### \`direct(fetchargs=None) -> dict\`
 
-Make a direct HTTP request to any API endpoint. Returns a result \`dict\` with \`ok\`, \`status\`, \`headers\`, and \`data\` (or \`err\` on failure). This escape hatch never raises — branch on \`result["ok"]\`.
+Make a direct HTTP request to any API endpoint. Returns a result \`dict\` with \`ok\`, \`status\`, \`headers\`, \`data\`, and \`text\` (or \`err\` on failure). This escape hatch never raises — branch on \`result["ok"]\`.
 
 **Parameters:**
 
@@ -172,7 +178,7 @@ Prepare a fetch definition without sending. Returns the \`fetchdef\` and raises 
       const idF = entityIdField(ent)
       // Sanitise the local variable name — an entity whose lowercased name is
       // a Python keyword (e.g. `class`) would otherwise emit uncompilable code.
-      const eVar = exampleVarName(ent.name, 'py')
+      const eVar = exampleVarName(ent.name, LANG)
 
       Content(`
 ---
@@ -203,7 +209,7 @@ ${eVar} = client.${ent.Name}()
         each(fields, (field: any) => {
           const req = field.r ? 'Yes' : 'No'
           const desc = fact(model.main[KIT], 'field')[ent.name]?.[field.n]?.desc.cell ?? ''
-          Content(`| \`${field.n}\` | \`${canonToType(field.t, 'py').replace(/\|/g, '\\|')}\` | ${req} | ${desc} |
+          Content(`| \`${field.n}\` | \`${canonToType(field.t, LANG).replace(/\|/g, '\\|')}\` | ${req} | ${desc} |
 `)
         })
 
@@ -270,7 +276,7 @@ ${desc}
                 (a.name === idF ? 0 : 1) - (b.name === idF ? 0 : 1))
             const arg = 0 < matchItems.length
               ? `{${matchItems.map((it: any) =>
-                `${litString('py', it.name)}: ${pyLit(it.type,
+                `${litString(LANG, it.name)}: ${pyLit(it.type,
                   it.name === idF ? ent.name + '_id' : it.name)}`).join(', ')}}`
               : ''
             Content(`\`\`\`python
@@ -281,7 +287,7 @@ result = client.${ent.Name}().${opname}(${arg})
           }
           else if ('list' === opname) {
             Content(`\`\`\`python
-results = client.${ent.Name}().list(${listMatchArg('py', ent)})
+results = client.${ent.Name}().list(${listMatchArg(LANG, ent)})
 for ${eVar} in results:
     print(${eVar}.data_get())
 \`\`\`
@@ -300,7 +306,7 @@ for ${eVar} in results:
 result = client.${ent.Name}().create({
 `)
             createItems.map((it: any) => {
-              Content(`    ${litString('py', it.name)}: ${pyLit(it.type, 'example_' + it.name)},  # ${canonToType(it.type, 'py')}
+              Content(`    ${litString(LANG, it.name)}: ${pyLit(it.type, 'example_' + it.name)},  # ${canonToType(it.type, LANG)}
 `)
             })
             Content(`})
@@ -316,7 +322,7 @@ result = client.${ent.Name}().create({
               .sort((a: any, b: any) =>
                 (a.name === idF ? 0 : 1) - (b.name === idF ? 0 : 1))
             const updateLines = updateItems.map((it: any) =>
-              `    ${litString('py', it.name)}: ${pyLit(it.type,
+              `    ${litString(LANG, it.name)}: ${pyLit(it.type,
                 it.name === idF ? ent.name + '_id' : it.name)},\n`).join('')
 
             Content(`\`\`\`python
@@ -330,14 +336,19 @@ ${updateLines}    # ${'patch' === opname ? 'Only the fields to change' : 'Fields
 
           if ('create' === opname || 'update' === opname || 'patch' === opname) {
             const note = bodyNote(ent.op[opname], {
+              tier: codecTier(target),
+              feature: featureDocs(model, target).some((f: any) => 'binary' === f.name),
               values: '`bytes`, `bytearray`, `memoryview`, a `str` or a file object',
               once: 'a file object',
+              source: 'a source made by `client.binary.bytes(data, {"name": name, "type": media_type})`',
             })
             if ('' !== note) Content(note)
           }
         })
       }
 
+
+      ReadmeRefFiles({ target, entity: ent, lang: fileLang(model, ent, target) })
 
       Content(`### Common Methods
 
@@ -368,6 +379,8 @@ Return the entity name.
 `)
     })
 
+
+    ReadmeRefOptions({ target })
 
     const activeFeatures = featureDocs(model, target)
     if (activeFeatures.length > 0) {

@@ -13,7 +13,16 @@
 //      drives `client.`) is rewritten to seeded test mode, transpiled to
 //      JS, and run offline. A programming error (undefined method,
 //      wrong-arg-count, bad symbol) fails the test; only an expected domain
-//      error (a 404 / "Not found" for an unseeded id) is tolerated.
+//      error (a 404 / "Not found" for an unseeded id) is tolerated. A block
+//      that drives an upload session is type-checked only: the mock answers
+//      no session. Each `new ElementdemoSDK(...)` the block runs is also built
+//      as written, outside test mode, and a client the SDK refuses with its
+//      own error fails the block: a reader running it would get that error.
+//      An environment variable the block reads, unset here, and a credential
+//      option it passes empty, hold a placeholder for that build. A
+//      construction whose one argument is a name the block never assigns is a
+//      signature, and runs seeded only; one whose arguments cannot be
+//      evaluated here, or that fails with any other error, is not judged.
 //  (3) COMPLETENESS — every block is partitioned into exactly one of
 //      { executed, typechecked-only, illustration } and the counts must sum
 //      to the total. A block that does NOT type-check is allowed ONLY if it
@@ -75,11 +84,24 @@ const SDK_ROOT = Path.join(__dirname, '..').split(Path.sep).join('/');
 // network. Snippet client construction is rewritten to seed this.
 const TEST_SEED = { "entity": { "element": { "test01": { "id": "test01" } }, "group": { "test01": { "id": "test01" } }, "isotope": { "test01": { "id": "test01" } }, "series": { "test01": { "id": "test01" } } } };
 const SEED_ARG = JSON.stringify(TEST_SEED);
-const SEEDED_CTOR = SDK_NAME + '.test(' + SEED_ARG + ')';
+const SDK_OPTS = undefined;
+const SEEDED_CTOR = SDK_NAME + '.test(' + SEED_ARG +
+    (undefined === SDK_OPTS ? '' : ', ' + JSON.stringify(SDK_OPTS)) + ')';
+// The options a scheme of this SDK authenticates with. A block's own
+// construction is built as written, and where it passes one of these empty, or
+// reads an environment variable unset here, the build gets this placeholder: a
+// reader has the real value.
+const CREDENTIALS = ["access.token"];
+const PLACEHOLDER = 'readme-placeholder';
+const AS_WRITTEN = '__readmeAsWritten';
+const VALUES = ['undefined', 'null', 'true', 'false', 'this', 'NaN', 'Infinity'];
+const ENV_READ = /\bprocess\.env(?:\.([A-Za-z_$][\w$]*)|\[\s*(['"`])([^'"`]+)\2\s*\])/g;
 // The client VARIABLE, not the word: a package name carries the word between
 // hyphens (@voxgig-sdk/multifon-client-sdk).
 const CLIENT = /(?<![\w$.\-\/'"`])client(?![\w$\-\/'"`])/;
 const CLIENT_CALL = new RegExp(CLIENT.source + '\\s*\\.');
+// A block that drives an upload session, which the mock does not answer.
+const SESSION_CALL = null;
 // The three docs this gate covers, resolved relative to dist-test/.
 const DOCS = [
     { label: 'root README.md', key: 'root_readme', path: Path.join(__dirname, '..', '..', 'README.md') },
@@ -132,9 +154,12 @@ function isIllustrationShape(code) {
 // `<Sdk>SDK.test`) or drives a `client.` — those are the blocks the execute
 // gate rewrites to seeded test mode and runs.
 function isRunnable(code) {
-    return (/new\s+ElementdemoSDK\b/.test(code) ||
+    return !drivesSession(code) && (/new\s+ElementdemoSDK\b/.test(code) ||
         /\bElementdemoSDK\.test\b/.test(code) ||
         CLIENT_CALL.test(code));
+}
+function drivesSession(code) {
+    return null != SESSION_CALL && SESSION_CALL.test(code);
 }
 // Wrap ONE block as a self-contained temp module: the block goes in its own
 // scope inside an async function with a shared seeded `client`.
@@ -288,25 +313,94 @@ function replaceCalls(code, head, to) {
         }
         if (end === code.length)
             break;
-        out += code.slice(at, m.index) + to;
+        out += code.slice(at, m.index) +
+            ('string' === typeof to ? to : to(code.slice(m.index + m[0].length, end)));
         at = head.lastIndex = end + 1;
     }
     return out + code.slice(at);
 }
 // Turn a documented snippet into an offline-runnable one: strip imports,
-// rewrite real client construction (`new <Sdk>SDK(...)` and any
-// `<Sdk>SDK.test(...)`) to a seeded test-mode client, and give snippets
-// that reference `client` without constructing one a shared seeded client.
+// rewrite `<Sdk>SDK.test(...)` and each signature to a seeded test-mode
+// client and any other `new <Sdk>SDK(...)` to a build as written that
+// answers one, and give snippets that reference `client` without
+// constructing one a shared seeded client.
 function rewriteForRun(code) {
+    let signatures = 0;
     let out = stripImports(code);
-    out = replaceCalls(out, /(?:new\s+ElementdemoSDK|ElementdemoSDK\.test)\s*\(/g, SEEDED_CTOR);
+    out = replaceCalls(out, /ElementdemoSDK\.test\s*\(/g, SEEDED_CTOR);
+    out = replaceCalls(out, /\bnew\s+ElementdemoSDK\s*\(/g, (args) => isSignature(args, code) ? (signatures++, SEEDED_CTOR) : AS_WRITTEN + '(() => [' + args + '])');
     if (CLIENT.test(out) && !/\b(?:const|let|var)\s+client\b/.test(out)) {
         out = 'const client = ' + SEEDED_CTOR + '\n' + out;
     }
-    return out;
+    return { src: out, signatures };
 }
+// A construction whose whole argument list is one name the block never
+// assigns is a signature, the parameter named under its heading.
+function isSignature(args, code) {
+    const name = args.trim();
+    if (!/^[A-Za-z_$][\w$]*$/.test(name) || VALUES.includes(name)) {
+        return false;
+    }
+    const at = name.replace(/\$/g, '\\$');
+    return !new RegExp('\\b(?:const|let|var|function|class)\\s+' + at + '(?![\\w$])|' +
+        '\\b(?:const|let|var)\\s*[{[][^=]*(?<![\\w$])' + at + '(?![\\w$])|' +
+        '(?<![\\w$.])' + at + '\\s*=(?!=)').test(code);
+}
+// The environment variables a block reads.
+function envRead(code) {
+    return [...new Set([...code.matchAll(ENV_READ)].map((m) => m[1] ?? m[3]))];
+}
+// Builds a client from the block's own arguments, outside test mode, and
+// answers the seeded client in its place. Only the SDK's own error is a
+// refusal; arguments that cannot be evaluated here, or any other error, leave
+// the construction unjudged.
+function asWritten(builds) {
+    return (args) => {
+        let argv;
+        try {
+            argv = args();
+        }
+        catch {
+            builds.unjudged++;
+            return __1.ElementdemoSDK.test(TEST_SEED, SDK_OPTS);
+        }
+        const [options, ...rest] = argv;
+        const given = null != options && 'object' === typeof options && !Array.isArray(options)
+            ? { ...options } : options;
+        for (const name of CREDENTIALS) {
+            if (given !== options && Object.hasOwn(given, name) && (null == given[name] || '' === given[name])) {
+                given[name] = PLACEHOLDER;
+            }
+        }
+        try {
+            new __1.ElementdemoSDK(given, ...rest);
+            builds.built++;
+        }
+        catch (err) {
+            if (true === err?.isElementdemoError && 'string' === typeof err.code && '' !== err.code) {
+                builds.built++;
+                builds.refused.push(err);
+            }
+            else {
+                builds.unjudged++;
+            }
+        }
+        return __1.ElementdemoSDK.test(TEST_SEED, SDK_OPTS);
+    };
+}
+// What a reader running the block gets, and what to change.
+function refusal(err) {
+    const said = err.code + ': ' + String(err.message);
+    return 'builds a client the SDK refuses outside test mode, as a reader running it would ' +
+        'see:\n    ' + said + '\n  ' + ('auth_required' === err?.code
+        ? 'Pass the credential it names, or set auth.active to false for a client that calls only ' +
+            'operations needing none.'
+        : 'Change the options as the error says.');
+}
+// What the runs built as written, over every doc, for the summary line.
+const TALLY = { built: 0, signatures: 0, unjudged: 0 };
 // Run every runnable, non-illustration block from a doc offline in seeded
-// test mode. Returns a list of failure descriptions (empty === all passed).
+// test mode. Returns the failure descriptions (none when all passed).
 async function executeBlocks(blocks) {
     const requireFrom = (0, node_module_1.createRequire)(__filename);
     // Node strips a snippet's types itself from 22.13; before that TypeScript 5
@@ -324,10 +418,11 @@ async function executeBlocks(blocks) {
         if (!isRunnable(blocks[i]) || isIllustrationShape(blocks[i])) {
             continue;
         }
-        const src = rewriteForRun(blocks[i]);
+        const { src, signatures } = rewriteForRun(blocks[i]);
         if ('' === src.trim()) {
             continue;
         }
+        TALLY.signatures += signatures;
         // Strip the snippet's types so it runs under node exactly as a real
         // caller would.
         const js = null != strip
@@ -340,15 +435,23 @@ async function executeBlocks(blocks) {
             }).outputText;
         let runner;
         try {
-            runner = new AsyncFunction(SDK_NAME, 'console', js);
+            runner = new AsyncFunction(SDK_NAME, 'console', AS_WRITTEN, js);
         }
         catch (err) {
             failures.push('snippet ' + i + ' failed to compile as runnable JS: ' +
                 String((err && err.message) || err));
             continue;
         }
+        // A file example writes where it runs: a directory of its own, removed after.
+        const cwd = process.cwd();
+        const dir = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'readme-run-'));
+        process.chdir(dir);
+        const unset = envRead(blocks[i]).filter((name) => null == process.env[name] || '' === process.env[name])
+            .map((name) => [name, process.env[name]]);
+        unset.forEach(([name]) => { process.env[name] = PLACEHOLDER; });
+        const builds = { built: 0, unjudged: 0, refused: [] };
         try {
-            await runner(__1.ElementdemoSDK, silentConsole);
+            await runner(__1.ElementdemoSDK, silentConsole, asWritten(builds));
         }
         catch (err) {
             const msg = String((err && err.message) || err);
@@ -361,6 +464,19 @@ async function executeBlocks(blocks) {
             }
             failures.push('snippet ' + i + ' threw at runtime: ' + msg);
         }
+        finally {
+            process.chdir(cwd);
+            Fs.rmSync(dir, { recursive: true, force: true });
+            unset.forEach(([name, was]) => {
+                if (undefined === was)
+                    delete process.env[name];
+                else
+                    process.env[name] = was;
+            });
+            TALLY.built += builds.built;
+            TALLY.unjudged += builds.unjudged;
+            builds.refused.forEach((err) => failures.push('snippet ' + i + ' ' + refusal(err) + '\n\n' + indentBlock(blocks[i])));
+        }
     }
     return failures;
 }
@@ -368,6 +484,10 @@ function indentBlock(code) {
     return code.replace(/^/gm, '    ').replace(/\s+$/, '');
 }
 (0, node_test_1.describe)('README examples', () => {
+    (0, node_test_1.after)(() => {
+        console.log('readme: built ' + TALLY.built + ' as written, ' + TALLY.signatures +
+            ' signatures, ' + TALLY.unjudged + ' not evaluable');
+    });
     for (const doc of DOCS) {
         (0, node_test_1.it)(doc.label + ' — every example type-checks or is a known illustration', () => {
             // A target without this doc has nothing to check.
@@ -384,6 +504,8 @@ function indentBlock(code) {
             let typecheckedOnly = 0;
             let illustration = 0;
             const unrecognized = [];
+            const ran = [];
+            const sessionOnly = [];
             blocks.forEach((b, i) => {
                 const typechecks = !failing.has(i);
                 const shape = isIllustrationShape(b);
@@ -397,9 +519,13 @@ function indentBlock(code) {
                 }
                 else if (typechecks && runnable) {
                     executed++;
+                    ran.push(i);
                 }
                 else {
                     typecheckedOnly++;
+                    if (drivesSession(b)) {
+                        sessionOnly.push(i);
+                    }
                 }
             });
             // Emit the coverage summary FIRST so it is always visible, even when
@@ -407,6 +533,9 @@ function indentBlock(code) {
             console.log('README examples [' + doc.label + ']: total=' + blocks.length +
                 ' executed=' + executed + ' typechecked=' + typecheckedOnly +
                 ' illustration=' + illustration);
+            console.log('README examples [' + doc.label + ']: executed blocks ' +
+                (0 === ran.length ? 'none' : ran.join(', ')) + (0 === sessionOnly.length ? '' :
+                '; type-checked only, as the mock answers no upload session: ' + sessionOnly.join(', ')));
             node_assert_1.default.strictEqual(unrecognized.length, 0, 'These ' + doc.label + ' ```ts blocks neither type-check nor match the ' +
                 'illustration allowlist. Fix the snippet (or the SDK), or — if it is ' +
                 'genuinely illustrative — reshape it to the allowlist:\n\n' +
@@ -423,8 +552,8 @@ function indentBlock(code) {
             const blocks = extractTsBlocks(md);
             (0, node_assert_1.default)(blocks.length > 0, 'No TypeScript code blocks found in ' + doc.label);
             const failures = await executeBlocks(blocks);
-            node_assert_1.default.strictEqual(failures.length, 0, doc.label + ' runnable TypeScript snippets failed to run in test mode:\n\n' +
-                failures.join('\n') + '\n');
+            node_assert_1.default.strictEqual(failures.length, 0, doc.label + ' runnable TypeScript snippets failed:\n\n' +
+                failures.join('\n\n') + '\n');
         });
     }
 });

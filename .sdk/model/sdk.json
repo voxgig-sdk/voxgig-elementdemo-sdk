@@ -5,19 +5,13 @@
       "desc": ""
     },
     "kit": {
+      "area": {},
       "author": {
         "name": "",
         "url": ""
       },
       "config": {
-        "docs_order": [
-          "ts",
-          "py",
-          "php",
-          "go",
-          "rb",
-          "lua"
-        ],
+        "docs_order": [],
         "headers": {
           "content-type": "application/json"
         },
@@ -25,6 +19,9 @@
       },
       "contributor": {},
       "copies": "merge",
+      "diagram": {
+        "active": true
+      },
       "doc": {
         "active": true,
         "assets": {
@@ -232,6 +229,7 @@
                     "source": "openapi3",
                     "version": 2
                   },
+                  "cr": "required",
                   "g": {
                     "params": [
                       {
@@ -298,6 +296,7 @@
                     "source": "openapi3",
                     "version": 2
                   },
+                  "cr": "required",
                   "g": {},
                   "k": "http",
                   "m": "POST",
@@ -332,6 +331,7 @@
                     "source": "openapi3",
                     "version": 2
                   },
+                  "cr": "required",
                   "g": {},
                   "k": "http",
                   "m": "GET",
@@ -366,6 +366,7 @@
                     "source": "openapi3",
                     "version": 2
                   },
+                  "cr": "required",
                   "g": {
                     "params": [
                       {
@@ -422,6 +423,7 @@
                     "source": "openapi3",
                     "version": 2
                   },
+                  "cr": "required",
                   "g": {
                     "params": [
                       {
@@ -487,6 +489,7 @@
                     "source": "openapi3",
                     "version": 2
                   },
+                  "cr": "required",
                   "g": {
                     "params": [
                       {
@@ -533,7 +536,15 @@
             }
           },
           "relations": {
-            "ancestors": []
+            "ancestors": [
+              [
+                {
+                  "entity": "$.main.kit.entity.series",
+                  "kind": "body",
+                  "via": "series_id"
+                }
+              ]
+            ]
           }
         },
         "group": {
@@ -593,6 +604,7 @@
                     "source": "openapi3",
                     "version": 2
                   },
+                  "cr": "required",
                   "g": {},
                   "k": "http",
                   "m": "GET",
@@ -627,6 +639,7 @@
                     "source": "openapi3",
                     "version": 2
                   },
+                  "cr": "required",
                   "g": {
                     "params": [
                       {
@@ -786,6 +799,7 @@
                     "source": "openapi3",
                     "version": 2
                   },
+                  "cr": "required",
                   "g": {
                     "params": [
                       {
@@ -866,6 +880,7 @@
                     "source": "openapi3",
                     "version": 2
                   },
+                  "cr": "required",
                   "g": {
                     "params": [
                       {
@@ -921,6 +936,7 @@
                     "source": "openapi3",
                     "version": 2
                   },
+                  "cr": "required",
                   "g": {
                     "params": [
                       {
@@ -976,6 +992,7 @@
                     "source": "openapi3",
                     "version": 2
                   },
+                  "cr": "required",
                   "g": {
                     "params": [
                       {
@@ -1047,6 +1064,7 @@
                     "source": "openapi3",
                     "version": 2
                   },
+                  "cr": "required",
                   "g": {
                     "params": [
                       {
@@ -1126,6 +1144,7 @@
                     "source": "openapi3",
                     "version": 2
                   },
+                  "cr": "required",
                   "g": {
                     "params": [
                       {
@@ -1189,7 +1208,10 @@
           "relations": {
             "ancestors": [
               [
-                "$.main.kit.entity.element"
+                {
+                  "entity": "$.main.kit.entity.element",
+                  "kind": "param"
+                }
               ]
             ]
           }
@@ -1251,6 +1273,7 @@
                     "source": "openapi3",
                     "version": 2
                   },
+                  "cr": "required",
                   "g": {},
                   "k": "http",
                   "m": "GET",
@@ -1285,6 +1308,7 @@
                     "source": "openapi3",
                     "version": 2
                   },
+                  "cr": "required",
                   "g": {
                     "params": [
                       {
@@ -1351,13 +1375,14 @@
                 "apikey",
                 "x-api-key",
                 "idempotency-key"
-              ]
+              ],
+              "trace": false
             },
             "optspec": {
               "now": "`$FUNCTION`",
               "onEntry": "`$FUNCTION`"
             },
-            "strict": false
+            "strict": true
           },
           "description": "Request/response capture ring buffer for debugging",
           "hook": {
@@ -1386,7 +1411,7 @@
               "await": false
             },
             "PrePoint": {
-              "active": false,
+              "active": true,
               "await": false
             },
             "PreRequest": {
@@ -1424,6 +1449,74 @@
           },
           "name": "debug",
           "needs": {},
+          "option": {
+            "active": {
+              "desc": "Whether the feature is on.",
+              "name": "",
+              "option": "",
+              "retyped": {
+                "at": "",
+                "form": "",
+                "from": "",
+                "was": ""
+              }
+            },
+            "max": {
+              "desc": "The most entries the feature keeps.",
+              "name": "",
+              "option": "",
+              "retyped": {
+                "at": "",
+                "form": "",
+                "from": "",
+                "was": ""
+              }
+            },
+            "now": {
+              "desc": "A clock to use in place of the system's.",
+              "name": "",
+              "option": "",
+              "retyped": {
+                "at": "",
+                "form": "",
+                "from": "",
+                "was": ""
+              }
+            },
+            "onEntry": {
+              "desc": "A function called with each finished entry.",
+              "name": "sink",
+              "option": "",
+              "retyped": {
+                "at": "",
+                "form": "",
+                "from": "",
+                "was": ""
+              }
+            },
+            "redact": {
+              "desc": "Header names to mask, added to `clean.keys`.",
+              "name": "",
+              "option": "",
+              "retyped": {
+                "at": "",
+                "form": "",
+                "from": "",
+                "was": ""
+              }
+            },
+            "trace": {
+              "desc": "Whether each entry carries the context, the spec and the fetch definition.",
+              "name": "",
+              "option": "",
+              "retyped": {
+                "at": "",
+                "form": "",
+                "from": "",
+                "was": ""
+              }
+            }
+          },
           "origname": "",
           "package": "@voxgig/sdkgen",
           "plugin": {},
@@ -1458,7 +1551,7 @@
               "print": false
             },
             "optspec": {},
-            "strict": false
+            "strict": true
           },
           "hook": {
             "GetData": {
@@ -1524,6 +1617,30 @@
           },
           "name": "elementcard",
           "needs": {},
+          "option": {
+            "active": {
+              "desc": "Whether the feature is on.",
+              "name": "",
+              "option": "",
+              "retyped": {
+                "at": "",
+                "form": "",
+                "from": "",
+                "was": ""
+              }
+            },
+            "print": {
+              "desc": "Whether each card is also written to the diagnostic stream.",
+              "name": "",
+              "option": "",
+              "retyped": {
+                "at": "",
+                "form": "",
+                "from": "",
+                "was": ""
+              }
+            }
+          },
           "origname": "",
           "package": "",
           "plugin": {},
@@ -1571,7 +1688,7 @@
             "optspec": {
               "keygen": "`$FUNCTION`"
             },
-            "strict": false
+            "strict": true
           },
           "description": "Idempotency keys for safe retries of mutating operations",
           "hook": {
@@ -1638,6 +1755,63 @@
           },
           "name": "idempotency",
           "needs": {},
+          "option": {
+            "active": {
+              "desc": "Whether the feature is on.",
+              "name": "",
+              "option": "",
+              "retyped": {
+                "at": "",
+                "form": "",
+                "from": "",
+                "was": ""
+              }
+            },
+            "header": {
+              "desc": "The header that carries the key.",
+              "name": "",
+              "option": "",
+              "retyped": {
+                "at": "",
+                "form": "",
+                "from": "",
+                "was": ""
+              }
+            },
+            "keygen": {
+              "desc": "A function that makes a key, in place of a random one.",
+              "name": "",
+              "option": "",
+              "retyped": {
+                "at": "",
+                "form": "",
+                "from": "",
+                "was": ""
+              }
+            },
+            "methods": {
+              "desc": "The HTTP methods treated as mutating.",
+              "name": "",
+              "option": "",
+              "retyped": {
+                "at": "",
+                "form": "",
+                "from": "",
+                "was": ""
+              }
+            },
+            "ops": {
+              "desc": "The operations treated as mutating.",
+              "name": "",
+              "option": "",
+              "retyped": {
+                "at": "",
+                "form": "",
+                "from": "",
+                "was": ""
+              }
+            }
+          },
           "origname": "",
           "package": "@voxgig/sdkgen",
           "plugin": {},
@@ -1671,9 +1845,10 @@
               "active": false
             },
             "optspec": {
-              "now": "`$FUNCTION`"
+              "now": "`$FUNCTION`",
+              "sink": "`$FUNCTION`"
             },
-            "strict": false
+            "strict": true
           },
           "description": "Statistics capture: per-operation counters and latency",
           "hook": {
@@ -1740,6 +1915,41 @@
           },
           "name": "metrics",
           "needs": {},
+          "option": {
+            "active": {
+              "desc": "Whether the feature is on.",
+              "name": "",
+              "option": "",
+              "retyped": {
+                "at": "",
+                "form": "",
+                "from": "",
+                "was": ""
+              }
+            },
+            "now": {
+              "desc": "A clock to use in place of the system's.",
+              "name": "",
+              "option": "",
+              "retyped": {
+                "at": "",
+                "form": "",
+                "from": "",
+                "was": ""
+              }
+            },
+            "sink": {
+              "desc": "A function called with a copy of the counters after each operation.",
+              "name": "",
+              "option": "",
+              "retyped": {
+                "at": "",
+                "form": "",
+                "from": "",
+                "was": ""
+              }
+            }
+          },
           "origname": "",
           "package": "@voxgig/sdkgen",
           "plugin": {},
@@ -1775,6 +1985,10 @@
               "cursorParam": "cursor",
               "firstVar": "first",
               "limitParam": "limit",
+              "next": "auto",
+              "ops": [
+                "list"
+              ],
               "pageParam": "page",
               "startPage": 1
             },
@@ -1782,7 +1996,7 @@
               "limit": "`$NUMBER`",
               "ops": "`$LIST`"
             },
-            "strict": false
+            "strict": true
           },
           "description": "Pagination signals for list operations",
           "hook": {
@@ -1849,6 +2063,118 @@
           },
           "name": "paging",
           "needs": {},
+          "option": {
+            "active": {
+              "desc": "Whether the feature is on.",
+              "name": "",
+              "option": "",
+              "retyped": {
+                "at": "",
+                "form": "",
+                "from": "",
+                "was": ""
+              }
+            },
+            "afterVar": {
+              "desc": "The GraphQL variable that carries the cursor.",
+              "name": "variable.after",
+              "option": "",
+              "retyped": {
+                "at": "",
+                "form": "",
+                "from": "",
+                "was": ""
+              }
+            },
+            "cursorParam": {
+              "desc": "The query parameter that carries a cursor.",
+              "name": "param.cursor",
+              "option": "",
+              "retyped": {
+                "at": "",
+                "form": "",
+                "from": "",
+                "was": ""
+              }
+            },
+            "firstVar": {
+              "desc": "The GraphQL variable that carries the page size.",
+              "name": "variable.first",
+              "option": "",
+              "retyped": {
+                "at": "",
+                "form": "",
+                "from": "",
+                "was": ""
+              }
+            },
+            "limit": {
+              "desc": "The page size to send. Unset sends none.",
+              "name": "",
+              "option": "",
+              "retyped": {
+                "at": "",
+                "form": "",
+                "from": "",
+                "was": ""
+              }
+            },
+            "limitParam": {
+              "desc": "The query parameter that carries the page size.",
+              "name": "param.limit",
+              "option": "",
+              "retyped": {
+                "at": "",
+                "form": "",
+                "from": "",
+                "was": ""
+              }
+            },
+            "next": {
+              "desc": "How a body's `next` is read: `auto`, `cursor` or `url`.",
+              "name": "",
+              "option": "",
+              "retyped": {
+                "at": "",
+                "form": "",
+                "from": "",
+                "was": ""
+              }
+            },
+            "ops": {
+              "desc": "The operations treated as list operations.",
+              "name": "",
+              "option": "",
+              "retyped": {
+                "at": "",
+                "form": "",
+                "from": "",
+                "was": ""
+              }
+            },
+            "pageParam": {
+              "desc": "The query parameter that carries the page number.",
+              "name": "param.page",
+              "option": "",
+              "retyped": {
+                "at": "",
+                "form": "",
+                "from": "",
+                "was": ""
+              }
+            },
+            "startPage": {
+              "desc": "The first page number.",
+              "name": "start",
+              "option": "",
+              "retyped": {
+                "at": "",
+                "form": "",
+                "from": "",
+                "was": ""
+              }
+            }
+          },
           "origname": "",
           "package": "@voxgig/sdkgen",
           "plugin": {},
@@ -1880,14 +2206,14 @@
           "config": {
             "options": {
               "active": false,
-              "burst": 5,
               "rate": 5
             },
             "optspec": {
+              "burst": "`$NUMBER`",
               "now": "`$FUNCTION`",
               "sleep": "`$FUNCTION`"
             },
-            "strict": false
+            "strict": true
           },
           "description": "Client-side rate limiting via a token bucket",
           "hook": {
@@ -1954,6 +2280,63 @@
           },
           "name": "ratelimit",
           "needs": {},
+          "option": {
+            "active": {
+              "desc": "Whether the feature is on.",
+              "name": "",
+              "option": "",
+              "retyped": {
+                "at": "",
+                "form": "",
+                "from": "",
+                "was": ""
+              }
+            },
+            "burst": {
+              "desc": "The bucket's capacity, so the size of an allowed spike.",
+              "name": "",
+              "option": "",
+              "retyped": {
+                "at": "",
+                "form": "",
+                "from": "",
+                "was": ""
+              }
+            },
+            "now": {
+              "desc": "A clock to use in place of the system's.",
+              "name": "",
+              "option": "",
+              "retyped": {
+                "at": "",
+                "form": "",
+                "from": "",
+                "was": ""
+              }
+            },
+            "rate": {
+              "desc": "The tokens added each second.",
+              "name": "",
+              "option": "",
+              "retyped": {
+                "at": "",
+                "form": "",
+                "from": "",
+                "was": ""
+              }
+            },
+            "sleep": {
+              "desc": "A wait to use in place of a real one.",
+              "name": "",
+              "option": "",
+              "retyped": {
+                "at": "",
+                "form": "",
+                "from": "",
+                "was": ""
+              }
+            }
+          },
           "origname": "",
           "package": "@voxgig/sdkgen",
           "plugin": {},
@@ -2003,7 +2386,7 @@
               "jitter": "`$BOOLEAN`",
               "sleep": "`$FUNCTION`"
             },
-            "strict": false
+            "strict": true
           },
           "description": "Automatic retry of transient failures with exponential backoff",
           "hook": {
@@ -2070,6 +2453,96 @@
           },
           "name": "retry",
           "needs": {},
+          "option": {
+            "active": {
+              "desc": "Whether the feature is on.",
+              "name": "",
+              "option": "",
+              "retyped": {
+                "at": "",
+                "form": "",
+                "from": "",
+                "was": ""
+              }
+            },
+            "factor": {
+              "desc": "The backoff multiplier.",
+              "name": "",
+              "option": "",
+              "retyped": {
+                "at": "",
+                "form": "",
+                "from": "",
+                "was": ""
+              }
+            },
+            "jitter": {
+              "desc": "Whether each wait is randomised.",
+              "name": "",
+              "option": "",
+              "retyped": {
+                "at": "",
+                "form": "",
+                "from": "",
+                "was": ""
+              }
+            },
+            "maxDelay": {
+              "desc": "The longest wait, in milliseconds.",
+              "name": "delay.max",
+              "option": "",
+              "retyped": {
+                "at": "",
+                "form": "",
+                "from": "",
+                "was": ""
+              }
+            },
+            "minDelay": {
+              "desc": "The first wait, in milliseconds, and the ceiling of the jitter.",
+              "name": "delay.min",
+              "option": "",
+              "retyped": {
+                "at": "",
+                "form": "",
+                "from": "",
+                "was": ""
+              }
+            },
+            "retries": {
+              "desc": "Attempts after the first.",
+              "name": "count",
+              "option": "",
+              "retyped": {
+                "at": "",
+                "form": "",
+                "from": "",
+                "was": ""
+              }
+            },
+            "sleep": {
+              "desc": "A wait to use in place of a real one.",
+              "name": "",
+              "option": "",
+              "retyped": {
+                "at": "",
+                "form": "",
+                "from": "",
+                "was": ""
+              }
+            },
+            "statuses": {
+              "desc": "The response statuses treated as transient.",
+              "name": "",
+              "option": "",
+              "retyped": {
+                "at": "",
+                "form": "",
+                "from": "",
+                "was": ""
+              }
+            }
+          },
           "origname": "",
           "package": "@voxgig/sdkgen",
           "plugin": {},
@@ -2104,22 +2577,41 @@
               "cache": true,
               "exchange": {
                 "active": false,
+                "grant": "refresh_token",
                 "method": "POST",
                 "path": "auth/token",
                 "redirect": "refuse",
-                "refresh": "",
                 "request": "refresh_token",
                 "response": "access_token",
                 "retries": 1,
                 "statuses": [
                   401
-                ]
+                ],
+                "url": ""
               },
-              "name": "apikey",
+              "name": "",
               "providers": []
             },
-            "optspec": {},
-            "strict": false
+            "optspec": {
+              "exchange": {
+                "url": [
+                  "`$NOF`",
+                  {
+                    "min": 1
+                  },
+                  [
+                    "`$EXACT`",
+                    ""
+                  ],
+                  [
+                    "`$LIKE`",
+                    "^[Hh][Tt][Tt][Pp][Ss]?://[^/?#]"
+                  ],
+                  "`$NIL`"
+                ]
+              }
+            },
+            "strict": true
           },
           "deps": {
             "rust": {
@@ -2141,7 +2633,7 @@
               }
             }
           },
-          "description": "Secret access: resolve the API credential through a provider chain, and exchange a refresh token for short-lived access tokens",
+          "description": "Secret access: resolve the API credential through a provider chain, and exchange a refresh token or client credentials for short-lived access tokens",
           "hook": {
             "GetData": {
               "active": false,
@@ -2208,6 +2700,206 @@
           "needs": {
             "sekreto": true
           },
+          "option": {
+            "active": {
+              "desc": "Whether the feature is on.",
+              "name": "",
+              "option": "",
+              "retyped": {
+                "at": "",
+                "form": "",
+                "from": "",
+                "was": ""
+              }
+            },
+            "cache": {
+              "desc": "Whether a resolved secret is kept, so the chain is asked once.",
+              "name": "",
+              "option": "",
+              "retyped": {
+                "at": "",
+                "form": "",
+                "from": "",
+                "was": ""
+              }
+            },
+            "exchange.active": {
+              "desc": "Whether an access token is bought at the exchange, and bought again when a call is refused as spent.",
+              "name": "",
+              "option": "",
+              "retyped": {
+                "at": "",
+                "form": "",
+                "from": "",
+                "was": ""
+              }
+            },
+            "exchange.clientid": {
+              "desc": "",
+              "name": "",
+              "option": "client.id",
+              "retyped": {
+                "at": "",
+                "form": "",
+                "from": "",
+                "was": ""
+              }
+            },
+            "exchange.clientsecret": {
+              "desc": "",
+              "name": "",
+              "option": "client.secret",
+              "retyped": {
+                "at": "",
+                "form": "",
+                "from": "",
+                "was": ""
+              }
+            },
+            "exchange.grant": {
+              "desc": "The grant the exchange makes: `refresh_token`, or `client_credentials`.",
+              "name": "",
+              "option": "",
+              "retyped": {
+                "at": "",
+                "form": "",
+                "from": "",
+                "was": ""
+              }
+            },
+            "exchange.method": {
+              "desc": "The method of the token request.",
+              "name": "",
+              "option": "",
+              "retyped": {
+                "at": "",
+                "form": "",
+                "from": "",
+                "was": ""
+              }
+            },
+            "exchange.path": {
+              "desc": "The token endpoint, relative to the base URL. Not read when `exchange.url` is set.",
+              "name": "",
+              "option": "",
+              "retyped": {
+                "at": "",
+                "form": "",
+                "from": "",
+                "was": ""
+              }
+            },
+            "exchange.redirect": {
+              "desc": "What the exchange does with a redirect: `refuse`, or `same-origin` to follow a 307 or 308 on its own origin.",
+              "name": "",
+              "option": "",
+              "retyped": {
+                "at": "",
+                "form": "",
+                "from": "",
+                "was": ""
+              }
+            },
+            "exchange.refresh": {
+              "desc": "",
+              "name": "",
+              "option": "refresh",
+              "retyped": {
+                "at": "",
+                "form": "",
+                "from": "",
+                "was": ""
+              }
+            },
+            "exchange.request": {
+              "desc": "The JSON field the refresh grant sends the refresh token in.",
+              "name": "",
+              "option": "",
+              "retyped": {
+                "at": "",
+                "form": "",
+                "from": "",
+                "was": ""
+              }
+            },
+            "exchange.response": {
+              "desc": "The JSON field the access token comes back in.",
+              "name": "",
+              "option": "",
+              "retyped": {
+                "at": "",
+                "form": "",
+                "from": "",
+                "was": ""
+              }
+            },
+            "exchange.retries": {
+              "desc": "The tokens bought for one request before its refusal stands.",
+              "name": "",
+              "option": "",
+              "retyped": {
+                "at": "",
+                "form": "",
+                "from": "",
+                "was": ""
+              }
+            },
+            "exchange.scope": {
+              "desc": "",
+              "name": "",
+              "option": "client.scope",
+              "retyped": {
+                "at": "",
+                "form": "",
+                "from": "",
+                "was": ""
+              }
+            },
+            "exchange.statuses": {
+              "desc": "The statuses that mean the access token is spent, so another is bought.",
+              "name": "",
+              "option": "",
+              "retyped": {
+                "at": "",
+                "form": "",
+                "from": "",
+                "was": ""
+              }
+            },
+            "exchange.url": {
+              "desc": "The token endpoint on another host, an absolute http or https URL, used in place of `exchange.path`.",
+              "name": "",
+              "option": "",
+              "retyped": {
+                "at": "",
+                "form": "",
+                "from": "",
+                "was": ""
+              }
+            },
+            "name": {
+              "desc": "The name a lone credential is asked for, where not its option's id.",
+              "name": "",
+              "option": "",
+              "retyped": {
+                "at": "",
+                "form": "",
+                "from": "",
+                "was": ""
+              }
+            },
+            "providers": {
+              "desc": "The provider chain, in first-hit order.",
+              "name": "",
+              "option": "",
+              "retyped": {
+                "at": "",
+                "form": "",
+                "from": "",
+                "was": ""
+              }
+            }
+          },
           "origname": "",
           "package": "@voxgig/sdkgen",
           "plugin": {
@@ -2241,6 +2933,10 @@
                 "go": {
                   "aws.Params": "feature/secrets/plugins/aws/aws.go",
                   "aws.Secrets": "feature/secrets/plugins/aws/aws.go"
+                },
+                "haskell": {
+                  "Aws.awsparams": "src/feature/secrets/sekreto/plugins/Aws.hs",
+                  "Aws.awssecrets": "src/feature/secrets/sekreto/plugins/Aws.hs"
                 },
                 "java": {
                   "Aws.PARAMS": "feature/secrets/sekreto/plugins/Aws.java",
@@ -2346,6 +3042,9 @@
                 "src/feature/secrets/sekreto/plugins/SekretoPlugins/Sigv4.lean",
                 "src/feature/secrets/sekreto/plugins/SekretoPlugins/Crypto.lean",
                 "src/feature/secrets/sekreto/plugins/SekretoPlugins/Clock.lean",
+                "src/feature/secrets/sekreto/plugins/Aws.hs",
+                "src/feature/secrets/sekreto/plugins/Sigv4.hs",
+                "src/feature/secrets/sekreto/plugins/Crypto.hs",
                 "feature/secrets/plugins/aws.c",
                 "feature/secrets/plugins/sigv4.c",
                 "feature/secrets/plugins/sha256.c",
@@ -2392,6 +3091,10 @@
                 "go": {
                   "azuresecrets.Plugin": "feature/secrets/plugins/azuresecrets/azuresecrets.go",
                   "gcpsecrets.Plugin": "feature/secrets/plugins/gcpsecrets/gcpsecrets.go"
+                },
+                "haskell": {
+                  "Azuresecrets.azuresecrets": "src/feature/secrets/sekreto/plugins/Azuresecrets.hs",
+                  "Gcpsecrets.gcpsecrets": "src/feature/secrets/sekreto/plugins/Gcpsecrets.hs"
                 },
                 "java": {
                   "Azuresecrets.PLUGIN": "feature/secrets/sekreto/plugins/Azuresecrets.java",
@@ -2494,6 +3197,8 @@
                 "feature/secrets/plugins/Azuresecrets.swift",
                 "src/feature/secrets/sekreto/plugins/SekretoPlugins/Gcpsecrets.lean",
                 "src/feature/secrets/sekreto/plugins/SekretoPlugins/Azuresecrets.lean",
+                "src/feature/secrets/sekreto/plugins/Gcpsecrets.hs",
+                "src/feature/secrets/sekreto/plugins/Azuresecrets.hs",
                 "feature/secrets/plugins/gcpsecrets.c",
                 "feature/secrets/plugins/azuresecrets.c",
                 "feature/secrets/sekreto/plugins/gcpsecrets.lua",
@@ -2540,6 +3245,9 @@
                 },
                 "go": {
                   "minivault.Plugin": "feature/secrets/plugins/minivault/minivault.go"
+                },
+                "haskell": {
+                  "Minivault.minivault": "src/feature/secrets/sekreto/plugins/Minivault.hs"
                 },
                 "java": {
                   "Minivault.PLUGIN": "feature/secrets/sekreto/plugins/Minivault.java"
@@ -2618,9 +3326,14 @@
                 "feature/secrets/native/sekretovault.c",
                 "feature/secrets/plugins/minivault.ml",
                 "feature/secrets/plugins/minivault_stubs.c",
-                "feature/secrets/plugins/minivault.zig"
+                "feature/secrets/plugins/minivault.zig",
+                "src/feature/secrets/sekreto/plugins/Minivault.hs",
+                "src/feature/secrets/sekreto/plugins/minivault.c"
               ],
               "stub": {
+                "haskell": [
+                  "src/feature/secrets/sekreto/plugins/minivault.c"
+                ],
                 "lua": [
                   "feature/secrets/native/sekretovault.c"
                 ],
@@ -2667,6 +3380,11 @@
                   "doppler.Plugin": "feature/secrets/plugins/doppler/doppler.go",
                   "infisical.Plugin": "feature/secrets/plugins/infisical/infisical.go",
                   "onepassword.Plugin": "feature/secrets/plugins/onepassword/onepassword.go"
+                },
+                "haskell": {
+                  "Doppler.doppler": "src/feature/secrets/sekreto/plugins/Doppler.hs",
+                  "Infisical.infisical": "src/feature/secrets/sekreto/plugins/Infisical.hs",
+                  "Onepassword.onepassword": "src/feature/secrets/sekreto/plugins/Onepassword.hs"
                 },
                 "java": {
                   "Doppler.PLUGIN": "feature/secrets/sekreto/plugins/Doppler.java",
@@ -2801,6 +3519,9 @@
                 "src/feature/secrets/sekreto/plugins/SekretoPlugins/Onepassword.lean",
                 "src/feature/secrets/sekreto/plugins/SekretoPlugins/Doppler.lean",
                 "src/feature/secrets/sekreto/plugins/SekretoPlugins/Infisical.lean",
+                "src/feature/secrets/sekreto/plugins/Onepassword.hs",
+                "src/feature/secrets/sekreto/plugins/Doppler.hs",
+                "src/feature/secrets/sekreto/plugins/Infisical.hs",
                 "feature/secrets/plugins/onepassword.c",
                 "feature/secrets/plugins/doppler.c",
                 "feature/secrets/plugins/infisical.c",
@@ -2846,6 +3567,9 @@
                 },
                 "go": {
                   "secretspec.Plugin": "feature/secrets/plugins/secretspec/secretspec.go"
+                },
+                "haskell": {
+                  "Secretspec.secretspec": "src/feature/secrets/sekreto/plugins/Secretspec.hs"
                 },
                 "java": {
                   "Secretspec.PLUGIN": "feature/secrets/sekreto/plugins/Secretspec.java"
@@ -2916,6 +3640,7 @@
                 "feature/secrets/sekreto/plugins/secretspec.ex",
                 "feature/secrets/plugins/Secretspec.swift",
                 "src/feature/secrets/sekreto/plugins/SekretoPlugins/Secretspec.lean",
+                "src/feature/secrets/sekreto/plugins/Secretspec.hs",
                 "feature/secrets/plugins/secretspec.c",
                 "feature/secrets/sekreto/plugins/secretspec.lua",
                 "feature/secrets/plugins/secretspec.zig",
@@ -2956,6 +3681,10 @@
                 "go": {
                   "boru.Plugin": "feature/secrets/plugins/boru/boru.go",
                   "hashicorp.Plugin": "feature/secrets/plugins/hashicorp/hashicorp.go"
+                },
+                "haskell": {
+                  "Boru.boru": "src/feature/secrets/sekreto/plugins/Boru.hs",
+                  "Hashicorp.hashicorp": "src/feature/secrets/sekreto/plugins/Hashicorp.hs"
                 },
                 "java": {
                   "Boru.PLUGIN": "feature/secrets/sekreto/plugins/Boru.java",
@@ -3059,6 +3788,8 @@
                 "feature/secrets/plugins/Boru.swift",
                 "src/feature/secrets/sekreto/plugins/SekretoPlugins/Hashicorp.lean",
                 "src/feature/secrets/sekreto/plugins/SekretoPlugins/Boru.lean",
+                "src/feature/secrets/sekreto/plugins/Hashicorp.hs",
+                "src/feature/secrets/sekreto/plugins/Boru.hs",
                 "feature/secrets/plugins/hashicorp.c",
                 "feature/secrets/plugins/boru.c",
                 "feature/secrets/sekreto/plugins/hashicorp.lua",
@@ -3108,10 +3839,22 @@
               "active": false
             },
             "optspec": {
+              "binary": "`$MAP`",
               "entity": "`$MAP`",
-              "net": "`$MAP`"
+              "net": {
+                "body": "`$MAP`",
+                "errorTimes": "`$NUMBER`",
+                "failStatus": "`$NUMBER`",
+                "failTimes": "`$NUMBER`",
+                "latency": {
+                  "max": "`$NUMBER`",
+                  "min": "`$NUMBER`"
+                },
+                "offline": "`$BOOLEAN`",
+                "sleep": "`$FUNCTION`"
+              }
             },
-            "strict": false
+            "strict": true
           },
           "description": "In-memory mock transport for testing without a live server",
           "hook": {
@@ -3178,6 +3921,129 @@
           },
           "name": "test",
           "needs": {},
+          "option": {
+            "active": {
+              "desc": "Whether the feature is on.",
+              "name": "",
+              "option": "",
+              "retyped": {
+                "at": "",
+                "form": "",
+                "from": "",
+                "was": ""
+              }
+            },
+            "binary": {
+              "desc": "Seed bytes for binary slots, keyed by entity name, then id, then slot name.",
+              "name": "",
+              "option": "",
+              "retyped": {
+                "at": "",
+                "form": "",
+                "from": "",
+                "was": ""
+              }
+            },
+            "entity": {
+              "desc": "Seed data, keyed by entity name and then by id.",
+              "name": "",
+              "option": "",
+              "retyped": {
+                "at": "",
+                "form": "",
+                "from": "",
+                "was": ""
+              }
+            },
+            "net.body": {
+              "desc": "Faults inside a body, after its headers: `cut`, `stall` and `corrupt`.",
+              "name": "",
+              "option": "",
+              "retyped": {
+                "at": "",
+                "form": "",
+                "from": "",
+                "was": ""
+              }
+            },
+            "net.errorTimes": {
+              "desc": "How many first calls fail at the connection.",
+              "name": "net.error.times",
+              "option": "",
+              "retyped": {
+                "at": "",
+                "form": "",
+                "from": "",
+                "was": ""
+              }
+            },
+            "net.failStatus": {
+              "desc": "The status a failed call carries.",
+              "name": "net.fail.status",
+              "option": "",
+              "retyped": {
+                "at": "",
+                "form": "",
+                "from": "",
+                "was": ""
+              }
+            },
+            "net.failTimes": {
+              "desc": "How many first calls fail with the failure status.",
+              "name": "net.fail.times",
+              "option": "",
+              "retyped": {
+                "at": "",
+                "form": "",
+                "from": "",
+                "was": ""
+              }
+            },
+            "net.latency.max": {
+              "desc": "The most latency of a call, in milliseconds, sampled uniformly from `min`.",
+              "name": "",
+              "option": "",
+              "retyped": {
+                "at": "",
+                "form": "",
+                "from": "",
+                "was": ""
+              }
+            },
+            "net.latency.min": {
+              "desc": "The least latency of a call, in milliseconds; set `max` to the same for a fixed latency.",
+              "name": "",
+              "option": "",
+              "retyped": {
+                "at": "net.latency",
+                "form": "{ min: 20, max: 20 }",
+                "from": "number",
+                "was": "20"
+              }
+            },
+            "net.offline": {
+              "desc": "Whether every call fails, as in an outage.",
+              "name": "",
+              "option": "",
+              "retyped": {
+                "at": "",
+                "form": "",
+                "from": "",
+                "was": ""
+              }
+            },
+            "net.sleep": {
+              "desc": "A wait to use in place of a real one.",
+              "name": "",
+              "option": "",
+              "retyped": {
+                "at": "",
+                "form": "",
+                "from": "",
+                "was": ""
+              }
+            }
+          },
           "origname": "",
           "package": "@voxgig/sdkgen",
           "plugin": {},
@@ -3216,7 +4082,7 @@
               "now": "`$FUNCTION`",
               "setTimer": "`$FUNCTION`"
             },
-            "strict": false
+            "strict": true
           },
           "description": "Per-request timeout with transport abort",
           "hook": {
@@ -3283,6 +4149,63 @@
           },
           "name": "timeout",
           "needs": {},
+          "option": {
+            "active": {
+              "desc": "Whether the feature is on.",
+              "name": "",
+              "option": "",
+              "retyped": {
+                "at": "",
+                "form": "",
+                "from": "",
+                "was": ""
+              }
+            },
+            "clearTimer": {
+              "desc": "A function that cancels a timer, in place of the platform's.",
+              "name": "timer.clear",
+              "option": "",
+              "retyped": {
+                "at": "",
+                "form": "",
+                "from": "",
+                "was": ""
+              }
+            },
+            "ms": {
+              "desc": "The deadline, in milliseconds. Zero or less sets none.",
+              "name": "",
+              "option": "",
+              "retyped": {
+                "at": "",
+                "form": "",
+                "from": "",
+                "was": ""
+              }
+            },
+            "now": {
+              "desc": "A clock to use in place of the system's.",
+              "name": "",
+              "option": "",
+              "retyped": {
+                "at": "",
+                "form": "",
+                "from": "",
+                "was": ""
+              }
+            },
+            "setTimer": {
+              "desc": "A function that starts a timer, in place of the platform's.",
+              "name": "timer.set",
+              "option": "",
+              "retyped": {
+                "at": "",
+                "form": "",
+                "from": "",
+                "was": ""
+              }
+            }
+          },
           "origname": "",
           "package": "@voxgig/sdkgen",
           "plugin": {},
@@ -3645,19 +4568,32 @@
         "useragent": ""
       },
       "info": {
+        "credential": {
+          "none": 1,
+          "optional": 0,
+          "required": 16,
+          "unspecified": 0
+        },
         "description": "The Periodic Table API. Elements, isotopes, groups and series.",
-        "security": {
-          "exchange": {
-            "method": "POST",
-            "path": "auth/token",
-            "request": "refresh_token",
-            "response": "access_token"
-          },
-          "in": "header",
-          "name": "Authorization",
-          "prefix": "Bearer",
-          "scheme": "bearerAuth",
-          "type": "http"
+        "requirement": [
+          [
+            "bearerAuth"
+          ]
+        ],
+        "scheme": {
+          "bearerAuth": {
+            "exchange": {
+              "method": "POST",
+              "path": "auth/token",
+              "request": "refresh_token",
+              "response": "access_token"
+            },
+            "http": "bearer",
+            "in": "header",
+            "name": "Authorization",
+            "prefix": "Bearer",
+            "type": "http"
+          }
         },
         "servers": [
           {
@@ -3674,55 +4610,1150 @@
         "title": "Periodic Table API",
         "version": "1.0.0"
       },
-      "option": {},
-      "optspec": {
-        "allow": {
-          "method": "GET,PUT,POST,PATCH,DELETE,OPTIONS",
-          "op": "create,update,patch,load,list,remove,command,direct,graphql"
-        },
-        "apikey": "",
-        "auth": {
-          "basic": false,
-          "in": "",
-          "name": "",
-          "prefix": ""
-        },
-        "base": "http://localhost:8000",
-        "clean": {
+      "option": {
+        "allow.method": {
           "active": true,
-          "hint": "0",
-          "keys": "key,secret,token,password,passwd,authorization,cookie,credential,signature",
-          "mask": "[redacted]",
-          "min": "4",
-          "values": ""
+          "default": [
+            "GET",
+            "PUT",
+            "POST",
+            "PATCH",
+            "DELETE",
+            "OPTIONS"
+          ],
+          "desc": "The HTTP methods the client may send.",
+          "group": "policy",
+          "name": "allow.method",
+          "path": "",
+          "reason": "",
+          "required": false,
+          "retyped": {
+            "form": "['GET', 'POST']",
+            "from": "string",
+            "was": "'GET,POST'"
+          },
+          "secret": false,
+          "target": [],
+          "type": [
+            "`$CHILD`",
+            "`$STRING`"
+          ],
+          "was": [],
+          "when": {
+            "required": {
+              "desc": ""
+            }
+          }
+        },
+        "allow.op": {
+          "active": true,
+          "default": [
+            "create",
+            "update",
+            "patch",
+            "load",
+            "list",
+            "remove",
+            "command",
+            "direct",
+            "graphql"
+          ],
+          "desc": "The operations the client may call, each an operation key such as `load` or `<entity>.<op>`.",
+          "group": "policy",
+          "name": "allow.op",
+          "path": "",
+          "reason": "",
+          "required": false,
+          "retyped": {
+            "form": "['load', 'list']",
+            "from": "string",
+            "was": "'load,list'"
+          },
+          "secret": false,
+          "target": [],
+          "type": [
+            "`$CHILD`",
+            "`$STRING`"
+          ],
+          "was": [],
+          "when": {
+            "required": {
+              "desc": ""
+            }
+          }
+        },
+        "apikey": {
+          "active": true,
+          "default": "",
+          "desc": "The API key the client authenticates with.",
+          "group": "credential",
+          "name": "apikey",
+          "path": "",
+          "reason": "",
+          "required": false,
+          "retyped": {
+            "form": "",
+            "from": "",
+            "was": ""
+          },
+          "secret": true,
+          "target": [],
+          "was": [],
+          "when": {
+            "required": {
+              "desc": ""
+            }
+          }
+        },
+        "auth": {
+          "active": true,
+          "desc": "How the client sends its credential, set key by key in the rows that follow it.",
+          "group": "auth",
+          "name": "auth",
+          "path": "",
+          "reason": "",
+          "required": false,
+          "retyped": {
+            "form": "{ active: false }",
+            "from": "null",
+            "was": "null"
+          },
+          "secret": false,
+          "target": [],
+          "type": {},
+          "was": [],
+          "when": {
+            "required": {
+              "desc": ""
+            }
+          }
+        },
+        "auth.active": {
+          "active": true,
+          "default": true,
+          "desc": "Whether the client sends its credential. False sends none, even where one is set.",
+          "group": "auth",
+          "name": "auth.active",
+          "path": "",
+          "reason": "",
+          "required": false,
+          "retyped": {
+            "form": "",
+            "from": "",
+            "was": ""
+          },
+          "secret": false,
+          "target": [],
+          "was": [],
+          "when": {
+            "required": {
+              "desc": "Whether the client sends its credential. False sends none, so a client that calls only endpoints needing none is created without one."
+            }
+          }
+        },
+        "auth.basic": {
+          "active": false,
+          "default": false,
+          "desc": "Whether the API key is sent as an HTTP Basic credential.",
+          "group": "auth",
+          "name": "auth.basic",
+          "path": "",
+          "reason": "the API definition decides whether a scheme is HTTP Basic",
+          "required": false,
+          "retyped": {
+            "form": "",
+            "from": "",
+            "was": ""
+          },
+          "secret": false,
+          "target": [],
+          "was": [],
+          "when": {
+            "required": {
+              "desc": ""
+            }
+          }
+        },
+        "auth.in": {
+          "active": false,
+          "default": "",
+          "desc": "Where the credential is sent: `header`, `query` or `cookie`. Empty is the header.",
+          "group": "auth",
+          "name": "auth.in",
+          "path": "",
+          "reason": "the API definition decides where the credential is sent",
+          "required": false,
+          "retyped": {
+            "form": "",
+            "from": "",
+            "was": ""
+          },
+          "secret": false,
+          "target": [],
+          "was": [],
+          "when": {
+            "required": {
+              "desc": ""
+            }
+          }
+        },
+        "auth.name": {
+          "active": true,
+          "default": "",
+          "desc": "The header, query parameter or cookie that carries the credential. Empty is the name the API declares.",
+          "group": "auth",
+          "name": "auth.name",
+          "path": "",
+          "reason": "",
+          "required": false,
+          "retyped": {
+            "form": "",
+            "from": "",
+            "was": ""
+          },
+          "secret": false,
+          "target": [],
+          "was": [],
+          "when": {
+            "required": {
+              "desc": ""
+            }
+          }
+        },
+        "auth.prefix": {
+          "active": true,
+          "default": "",
+          "desc": "The scheme word sent before the credential, such as `Bearer`. Empty sends the credential alone.",
+          "group": "auth",
+          "name": "auth.prefix",
+          "path": "",
+          "reason": "",
+          "required": false,
+          "retyped": {
+            "form": "",
+            "from": "",
+            "was": ""
+          },
+          "secret": false,
+          "target": [],
+          "was": [],
+          "when": {
+            "required": {
+              "desc": ""
+            }
+          }
+        },
+        "auth.scheme": {
+          "active": true,
+          "default": "",
+          "desc": "The security scheme the client authenticates with, by the name the API declares or by a kind only one scheme has: apikey, bearer, basic or hmac. Empty is the scheme of the server the client uses, else the API's own.",
+          "group": "auth",
+          "name": "auth.scheme",
+          "path": "",
+          "reason": "",
+          "required": false,
+          "retyped": {
+            "form": "",
+            "from": "",
+            "was": ""
+          },
+          "secret": false,
+          "target": [],
+          "was": [],
+          "when": {
+            "required": {
+              "desc": ""
+            }
+          }
+        },
+        "base": {
+          "active": true,
+          "default": "http://localhost:8000",
+          "desc": "The base URL every request path is joined to.",
+          "group": "endpoint",
+          "name": "base",
+          "path": "",
+          "reason": "",
+          "required": false,
+          "retyped": {
+            "form": "",
+            "from": "",
+            "was": ""
+          },
+          "secret": false,
+          "target": [],
+          "was": [],
+          "when": {
+            "required": {
+              "desc": ""
+            }
+          }
+        },
+        "clean.active": {
+          "active": true,
+          "default": true,
+          "desc": "Whether the client masks credentials in everything it emits.",
+          "group": "redaction",
+          "name": "clean.active",
+          "path": "",
+          "reason": "",
+          "required": false,
+          "retyped": {
+            "form": "",
+            "from": "",
+            "was": ""
+          },
+          "secret": false,
+          "target": [],
+          "was": [],
+          "when": {
+            "required": {
+              "desc": ""
+            }
+          }
+        },
+        "clean.hint": {
+          "active": true,
+          "default": 0,
+          "desc": "How many trailing characters of a masked value stay visible.",
+          "group": "redaction",
+          "name": "clean.hint",
+          "path": "",
+          "reason": "",
+          "required": false,
+          "retyped": {
+            "form": "2",
+            "from": "string",
+            "was": "'2'"
+          },
+          "secret": false,
+          "target": [],
+          "type": "`$INTEGER`",
+          "was": [],
+          "when": {
+            "required": {
+              "desc": ""
+            }
+          }
+        },
+        "clean.keys": {
+          "active": true,
+          "default": [
+            "key",
+            "secret",
+            "token",
+            "refresh",
+            "password",
+            "passwd",
+            "authorization",
+            "cookie",
+            "credential",
+            "signature"
+          ],
+          "desc": "Field names whose values are masked, matched by containment ignoring case, `-` and `_`.",
+          "group": "redaction",
+          "name": "clean.keys",
+          "path": "",
+          "reason": "",
+          "required": false,
+          "retyped": {
+            "form": "['key', 'secret']",
+            "from": "string",
+            "was": "'key,secret'"
+          },
+          "secret": false,
+          "target": [],
+          "type": [
+            "`$CHILD`",
+            "`$STRING`"
+          ],
+          "was": [],
+          "when": {
+            "required": {
+              "desc": ""
+            }
+          }
+        },
+        "clean.mask": {
+          "active": true,
+          "default": "[redacted]",
+          "desc": "The text that replaces a masked value.",
+          "group": "redaction",
+          "name": "clean.mask",
+          "path": "",
+          "reason": "",
+          "required": false,
+          "retyped": {
+            "form": "",
+            "from": "",
+            "was": ""
+          },
+          "secret": false,
+          "target": [],
+          "was": [],
+          "when": {
+            "required": {
+              "desc": ""
+            }
+          }
+        },
+        "clean.min": {
+          "active": true,
+          "default": 4,
+          "desc": "The length of the shortest value the client registers for masking.",
+          "group": "redaction",
+          "name": "clean.min",
+          "path": "",
+          "reason": "",
+          "required": false,
+          "retyped": {
+            "form": "4",
+            "from": "string",
+            "was": "'4'"
+          },
+          "secret": false,
+          "target": [],
+          "type": "`$INTEGER`",
+          "was": [],
+          "when": {
+            "required": {
+              "desc": ""
+            }
+          }
+        },
+        "clean.values": {
+          "active": true,
+          "default": [],
+          "desc": "Further values to mask wherever they appear.",
+          "group": "redaction",
+          "name": "clean.values",
+          "path": "",
+          "reason": "",
+          "required": false,
+          "retyped": {
+            "form": "['one', 'two']",
+            "from": "string",
+            "was": "'one,two'"
+          },
+          "secret": false,
+          "target": [],
+          "type": [
+            "`$CHILD`",
+            "`$STRING`"
+          ],
+          "was": [],
+          "when": {
+            "required": {
+              "desc": ""
+            }
+          }
+        },
+        "client.id": {
+          "active": true,
+          "default": "",
+          "desc": "The client id an OAuth2 token exchange sends.",
+          "group": "credential",
+          "name": "client.id",
+          "path": "",
+          "reason": "",
+          "required": false,
+          "retyped": {
+            "form": "",
+            "from": "",
+            "was": ""
+          },
+          "secret": true,
+          "target": [],
+          "was": [
+            "feature.secrets.exchange.clientid"
+          ],
+          "when": {
+            "required": {
+              "desc": ""
+            }
+          }
+        },
+        "client.scope": {
+          "active": true,
+          "default": "",
+          "desc": "The scope an OAuth2 token exchange asks for.",
+          "group": "credential",
+          "name": "client.scope",
+          "path": "",
+          "reason": "",
+          "required": false,
+          "retyped": {
+            "form": "",
+            "from": "",
+            "was": ""
+          },
+          "secret": false,
+          "target": [],
+          "was": [
+            "feature.secrets.exchange.scope"
+          ],
+          "when": {
+            "required": {
+              "desc": ""
+            }
+          }
+        },
+        "client.secret": {
+          "active": true,
+          "default": "",
+          "desc": "The client secret an OAuth2 token exchange sends.",
+          "group": "credential",
+          "name": "client.secret",
+          "path": "",
+          "reason": "",
+          "required": false,
+          "retyped": {
+            "form": "",
+            "from": "",
+            "was": ""
+          },
+          "secret": true,
+          "target": [],
+          "was": [
+            "feature.secrets.exchange.clientsecret"
+          ],
+          "when": {
+            "required": {
+              "desc": ""
+            }
+          }
         },
         "entity": {
-          "`$CHILD`": {
-            "`$OPEN`": true,
-            "active": false,
-            "alias": {}
-          }
-        },
-        "extend": "`$ANY`",
-        "headers": {
-          "`$CHILD`": "`$STRING`"
-        },
-        "prefix": "",
-        "secret": "",
-        "server": {
-          "`$CHILD`": ""
-        },
-        "suffix": "",
-        "system": {
-          "fetch": "`$ANY`"
-        },
-        "test": {
           "active": false,
-          "entity": {
-            "`$OPEN`": true
+          "desc": "Settings per entity, keyed by entity name.",
+          "group": "extension",
+          "name": "entity",
+          "path": "",
+          "reason": "no client reads it",
+          "required": false,
+          "retyped": {
+            "form": "",
+            "from": "",
+            "was": ""
+          },
+          "secret": false,
+          "target": [],
+          "type": {
+            "`$CHILD`": {
+              "`$OPEN`": true,
+              "active": false,
+              "alias": {}
+            }
+          },
+          "was": [],
+          "when": {
+            "required": {
+              "desc": ""
+            }
           }
         },
-        "utility": {}
+        "extend": {
+          "active": true,
+          "desc": "Feature instances to add to the client, beside those its options switch on.",
+          "group": "extension",
+          "name": "extend",
+          "path": "",
+          "reason": "",
+          "required": false,
+          "retyped": {
+            "form": "",
+            "from": "",
+            "was": ""
+          },
+          "secret": false,
+          "target": [],
+          "type": [
+            "`$NOF`",
+            {
+              "min": 1
+            },
+            "`$LIST`",
+            "`$NIL`"
+          ],
+          "was": [],
+          "when": {
+            "required": {
+              "desc": ""
+            }
+          }
+        },
+        "feature": {
+          "active": true,
+          "desc": "Settings per feature, keyed by feature name. Each feature lists its own options.",
+          "group": "extension",
+          "name": "feature",
+          "path": "",
+          "reason": "",
+          "required": false,
+          "retyped": {
+            "form": "",
+            "from": "",
+            "was": ""
+          },
+          "secret": false,
+          "target": [],
+          "type": {},
+          "was": [],
+          "when": {
+            "required": {
+              "desc": ""
+            }
+          }
+        },
+        "headers": {
+          "active": true,
+          "desc": "Headers sent with every request, keyed by header name.",
+          "group": "request",
+          "name": "headers",
+          "path": "",
+          "reason": "",
+          "required": false,
+          "retyped": {
+            "form": "",
+            "from": "",
+            "was": ""
+          },
+          "secret": false,
+          "target": [],
+          "type": {
+            "`$CHILD`": "`$STRING`"
+          },
+          "was": [],
+          "when": {
+            "required": {
+              "desc": ""
+            }
+          }
+        },
+        "key.id": {
+          "active": true,
+          "default": "",
+          "desc": "The id of the key a request is signed with.",
+          "group": "credential",
+          "name": "key.id",
+          "path": "",
+          "reason": "",
+          "required": false,
+          "retyped": {
+            "form": "",
+            "from": "",
+            "was": ""
+          },
+          "secret": true,
+          "target": [],
+          "was": [
+            "apikey"
+          ],
+          "when": {
+            "required": {
+              "desc": ""
+            }
+          }
+        },
+        "key.secret": {
+          "active": true,
+          "default": "",
+          "desc": "The secret a request is signed with.",
+          "group": "credential",
+          "name": "key.secret",
+          "path": "",
+          "reason": "",
+          "required": false,
+          "retyped": {
+            "form": "",
+            "from": "",
+            "was": ""
+          },
+          "secret": true,
+          "target": [],
+          "was": [
+            "secret"
+          ],
+          "when": {
+            "required": {
+              "desc": ""
+            }
+          }
+        },
+        "limit.buffer": {
+          "active": true,
+          "desc": "The most bytes a response body read into memory may hold. Unset, the client allows 16 MiB.",
+          "group": "transport",
+          "name": "limit.buffer",
+          "path": "",
+          "reason": "",
+          "required": false,
+          "retyped": {
+            "form": "",
+            "from": "",
+            "was": ""
+          },
+          "secret": false,
+          "target": [],
+          "type": [
+            "`$NOF`",
+            {
+              "min": 1
+            },
+            "`$NUMBER`",
+            "`$NIL`"
+          ],
+          "was": [
+            "maxBuffer"
+          ],
+          "when": {
+            "required": {
+              "desc": ""
+            }
+          }
+        },
+        "params": {
+          "active": true,
+          "desc": "Default values for path and query parameters, keyed by parameter name. A value given on the call or the entity wins, and an operation never receives a parameter it does not declare.",
+          "group": "request",
+          "name": "params",
+          "path": "",
+          "reason": "",
+          "required": false,
+          "retyped": {
+            "form": "",
+            "from": "",
+            "was": ""
+          },
+          "secret": false,
+          "target": [],
+          "type": {
+            "`$CHILD`": [
+              "`$NOF`",
+              {
+                "min": 1
+              },
+              "`$STRING`",
+              "`$NUMBER`"
+            ]
+          },
+          "was": [],
+          "when": {
+            "required": {
+              "desc": ""
+            }
+          }
+        },
+        "password": {
+          "active": true,
+          "default": "",
+          "desc": "The password sent with the user name as an HTTP Basic credential.",
+          "group": "credential",
+          "name": "password",
+          "path": "",
+          "reason": "",
+          "required": false,
+          "retyped": {
+            "form": "",
+            "from": "",
+            "was": ""
+          },
+          "secret": true,
+          "target": [],
+          "was": [
+            "secret"
+          ],
+          "when": {
+            "required": {
+              "desc": ""
+            }
+          }
+        },
+        "path.prefix": {
+          "active": true,
+          "default": "",
+          "desc": "A path added before every request path.",
+          "group": "endpoint",
+          "name": "path.prefix",
+          "path": "",
+          "reason": "",
+          "required": false,
+          "retyped": {
+            "form": "",
+            "from": "",
+            "was": ""
+          },
+          "secret": false,
+          "target": [],
+          "was": [
+            "prefix"
+          ],
+          "when": {
+            "required": {
+              "desc": ""
+            }
+          }
+        },
+        "path.suffix": {
+          "active": true,
+          "default": "",
+          "desc": "A path added after every request path.",
+          "group": "endpoint",
+          "name": "path.suffix",
+          "path": "",
+          "reason": "",
+          "required": false,
+          "retyped": {
+            "form": "",
+            "from": "",
+            "was": ""
+          },
+          "secret": false,
+          "target": [],
+          "was": [
+            "suffix"
+          ],
+          "when": {
+            "required": {
+              "desc": ""
+            }
+          }
+        },
+        "refresh": {
+          "active": true,
+          "default": "",
+          "desc": "The refresh token an OAuth2 token exchange sends.",
+          "group": "credential",
+          "name": "refresh",
+          "path": "",
+          "reason": "",
+          "required": false,
+          "retyped": {
+            "form": "",
+            "from": "",
+            "was": ""
+          },
+          "secret": true,
+          "target": [],
+          "was": [
+            "feature.secrets.exchange.refresh"
+          ],
+          "when": {
+            "required": {
+              "desc": ""
+            }
+          }
+        },
+        "server.name": {
+          "active": true,
+          "desc": "The name of a declared server. A non-empty base URL option wins.",
+          "group": "endpoint",
+          "name": "server.name",
+          "path": "",
+          "reason": "",
+          "required": false,
+          "retyped": {
+            "form": "",
+            "from": "",
+            "was": ""
+          },
+          "secret": false,
+          "target": [],
+          "type": [
+            "`$NOF`",
+            {
+              "min": 1
+            },
+            "`$STRING`",
+            "`$NIL`"
+          ],
+          "was": [
+            "server"
+          ],
+          "when": {
+            "required": {
+              "desc": ""
+            }
+          }
+        },
+        "server.variable": {
+          "active": true,
+          "desc": "Values for the variables in the base URL, keyed by variable name.",
+          "group": "endpoint",
+          "name": "server.variable",
+          "path": "",
+          "reason": "",
+          "required": false,
+          "retyped": {
+            "form": "",
+            "from": "",
+            "was": ""
+          },
+          "secret": false,
+          "target": [],
+          "type": {
+            "`$CHILD`": ""
+          },
+          "was": [
+            "server"
+          ],
+          "when": {
+            "required": {
+              "desc": ""
+            }
+          }
+        },
+        "system.fetch": {
+          "active": true,
+          "desc": "A transport function the client sends every request through, in place of its own.",
+          "group": "transport",
+          "name": "system.fetch",
+          "path": "",
+          "reason": "",
+          "required": false,
+          "retyped": {
+            "form": "",
+            "from": "",
+            "was": ""
+          },
+          "secret": false,
+          "target": [],
+          "type": "`$ANY`",
+          "was": [],
+          "when": {
+            "required": {
+              "desc": ""
+            }
+          }
+        },
+        "system.nonce": {
+          "active": true,
+          "desc": "The nonce a signed request carries. Read in test mode only, to pin a signature.",
+          "group": "transport",
+          "name": "system.nonce",
+          "path": "",
+          "reason": "",
+          "required": false,
+          "retyped": {
+            "form": "",
+            "from": "",
+            "was": ""
+          },
+          "secret": false,
+          "target": [],
+          "type": [
+            "`$NOF`",
+            {
+              "min": 1
+            },
+            "`$STRING`",
+            "`$NIL`"
+          ],
+          "was": [],
+          "when": {
+            "required": {
+              "desc": ""
+            }
+          }
+        },
+        "system.now": {
+          "active": true,
+          "desc": "The time a signed request is stamped with, in seconds since the epoch. Read in test mode only, to pin a signature.",
+          "group": "transport",
+          "name": "system.now",
+          "path": "",
+          "reason": "",
+          "required": false,
+          "retyped": {
+            "form": "",
+            "from": "",
+            "was": ""
+          },
+          "secret": false,
+          "target": [],
+          "type": [
+            "`$NOF`",
+            {
+              "min": 1
+            },
+            "`$NUMBER`",
+            "`$NIL`"
+          ],
+          "was": [],
+          "when": {
+            "required": {
+              "desc": ""
+            }
+          }
+        },
+        "test.active": {
+          "active": true,
+          "default": false,
+          "desc": "Whether the client is in test mode, answered by the test feature's mock transport.",
+          "group": "transport",
+          "name": "test.active",
+          "path": "",
+          "reason": "",
+          "required": false,
+          "retyped": {
+            "form": "",
+            "from": "",
+            "was": ""
+          },
+          "secret": false,
+          "target": [],
+          "was": [],
+          "when": {
+            "required": {
+              "desc": ""
+            }
+          }
+        },
+        "test.entity": {
+          "active": false,
+          "desc": "Test-mode settings, keyed by entity name.",
+          "group": "transport",
+          "name": "test.entity",
+          "path": "",
+          "reason": "no client reads it, and the test feature reads its own entity option",
+          "required": false,
+          "retyped": {
+            "form": "",
+            "from": "",
+            "was": ""
+          },
+          "secret": false,
+          "target": [],
+          "type": {
+            "`$OPEN`": true
+          },
+          "was": [],
+          "when": {
+            "required": {
+              "desc": ""
+            }
+          }
+        },
+        "tls.ca": {
+          "active": true,
+          "default": "",
+          "desc": "A PEM certificate authority, trusted in place of the system's.",
+          "group": "transport",
+          "name": "tls.ca",
+          "path": "",
+          "reason": "",
+          "required": false,
+          "retyped": {
+            "form": "",
+            "from": "",
+            "was": ""
+          },
+          "secret": false,
+          "target": [],
+          "was": [],
+          "when": {
+            "required": {
+              "desc": ""
+            }
+          }
+        },
+        "tls.fingerprint": {
+          "active": true,
+          "default": "",
+          "desc": "The SHA-256 fingerprint of the one server certificate to trust.",
+          "group": "transport",
+          "name": "tls.fingerprint",
+          "path": "",
+          "reason": "",
+          "required": false,
+          "retyped": {
+            "form": "",
+            "from": "",
+            "was": ""
+          },
+          "secret": false,
+          "target": [],
+          "was": [],
+          "when": {
+            "required": {
+              "desc": ""
+            }
+          }
+        },
+        "token": {
+          "active": true,
+          "default": "",
+          "desc": "The bearer token the client authenticates with.",
+          "group": "credential",
+          "name": "token",
+          "path": "access.token",
+          "reason": "",
+          "required": false,
+          "retyped": {
+            "form": "",
+            "from": "",
+            "was": ""
+          },
+          "secret": true,
+          "target": [],
+          "was": [
+            "apikey",
+            "token"
+          ],
+          "when": {
+            "required": {
+              "desc": ""
+            }
+          }
+        },
+        "username": {
+          "active": true,
+          "default": "",
+          "desc": "The user name sent as an HTTP Basic credential.",
+          "group": "credential",
+          "name": "username",
+          "path": "",
+          "reason": "",
+          "required": false,
+          "retyped": {
+            "form": "",
+            "from": "",
+            "was": ""
+          },
+          "secret": true,
+          "target": [],
+          "was": [
+            "apikey"
+          ],
+          "when": {
+            "required": {
+              "desc": ""
+            }
+          }
+        },
+        "utility": {
+          "active": true,
+          "desc": "Utilities to use in place of the client's own, keyed by utility name.",
+          "group": "extension",
+          "name": "utility",
+          "path": "",
+          "reason": "",
+          "required": false,
+          "retyped": {
+            "form": "",
+            "from": "",
+            "was": ""
+          },
+          "secret": false,
+          "target": [],
+          "type": {},
+          "was": [],
+          "when": {
+            "required": {
+              "desc": ""
+            }
+          }
+        }
       },
       "phase": {
         "build": {
@@ -3738,6 +5769,10 @@
         "security": "",
         "url": ""
       },
+      "quickdoc": {
+        "optional": "The calls shown here need no credential, though the API also accepts one, as {credential}.",
+        "unspecified": "The API takes a credential, but its definition does not record which calls need it, so the example sets {credential}; without it, the client sends none."
+      },
       "repo": {
         "host": "github.com",
         "path": "voxgig-sdk/voxgig-elementdemo-sdk"
@@ -3750,6 +5785,9 @@
             "url": ""
           },
           "base": "",
+          "codec": {
+            "tier": "none"
+          },
           "comment": {
             "line": "#"
           },
@@ -3757,14 +5795,15 @@
           "deps": {},
           "ext": "sh",
           "feature": {
+            "carries": {},
             "fullset": [],
             "trim": true
           },
+          "make": {
+            "unix": []
+          },
           "module": {
-            "goversion": "",
-            "name": "elementdemo",
-            "package": "",
-            "path": ""
+            "name": "elementdemo"
           },
           "name": "bash",
           "origname": "",
@@ -3785,7 +5824,9 @@
               "active": false
             }
           },
-          "provides": {},
+          "provides": {
+            "option": 5
+          },
           "publish": {
             "recipe": true,
             "registry": {
@@ -3811,9 +5852,16 @@
             },
             "version": "0.1.0"
           },
+          "sign": {
+            "digest": []
+          },
           "srcfeature": false,
           "superseded": [],
           "surface": "",
+          "term": {
+            "noun": "",
+            "word": ""
+          },
           "title": "Bash"
         },
         "go": {
@@ -3823,6 +5871,9 @@
             "url": ""
           },
           "base": "node_modules/@voxgig/sdkgen/project/.sdk",
+          "codec": {
+            "tier": "resumable"
+          },
           "comment": {
             "line": "//"
           },
@@ -3830,10 +5881,16 @@
           "deps": {},
           "ext": "go",
           "feature": {
+            "carries": {},
             "fullset": [
               "test/feature_test.go"
             ],
             "trim": true
+          },
+          "make": {
+            "unix": [
+              "publish"
+            ]
           },
           "module": {
             "goversion": "",
@@ -3853,8 +5910,11 @@
           },
           "package": "@voxgig/sdkgen",
           "provides": {
+            "binary": true,
+            "option": 5,
             "schema": true,
-            "sekreto": true
+            "sekreto": true,
+            "sign": true
           },
           "publish": {
             "recipe": true,
@@ -3881,12 +5941,22 @@
             },
             "version": "0.1.0"
           },
+          "sign": {
+            "digest": [
+              "sha256",
+              "sha512"
+            ]
+          },
           "srcfeature": false,
           "superseded": [
             "test/runner_test.go",
             "test/struct_runner_test.go"
           ],
           "surface": "",
+          "term": {
+            "noun": "",
+            "word": ""
+          },
           "title": "Go"
         },
         "java": {
@@ -3896,6 +5966,9 @@
             "url": ""
           },
           "base": "node_modules/@voxgig/sdkgen/project/.sdk",
+          "codec": {
+            "tier": "resumable"
+          },
           "comment": {
             "line": "//"
           },
@@ -3903,16 +5976,19 @@
           "deps": {},
           "ext": "java",
           "feature": {
+            "carries": {},
             "fullset": [
               "test/FeatureTest.java"
             ],
             "trim": true
           },
+          "make": {
+            "unix": [
+              "publish"
+            ]
+          },
           "module": {
-            "goversion": "",
-            "name": "elementdemo",
-            "package": "",
-            "path": ""
+            "name": "elementdemo"
           },
           "name": "java",
           "origname": "",
@@ -3926,8 +6002,11 @@
           },
           "package": "@voxgig/sdkgen",
           "provides": {
+            "binary": true,
+            "option": 5,
             "schema": true,
-            "sekreto": true
+            "sekreto": true,
+            "sign": true
           },
           "publish": {
             "recipe": false,
@@ -3954,11 +6033,21 @@
             },
             "version": "0.1.0"
           },
+          "sign": {
+            "digest": [
+              "sha256",
+              "sha512"
+            ]
+          },
           "srcfeature": false,
           "superseded": [
             "test/StructRunner.java"
           ],
           "surface": "",
+          "term": {
+            "noun": "",
+            "word": ""
+          },
           "title": "Java"
         },
         "py": {
@@ -3968,27 +6057,28 @@
             "url": ""
           },
           "base": "node_modules/@voxgig/sdkgen/project/.sdk",
+          "codec": {
+            "tier": "resumable"
+          },
           "comment": {
             "line": "#"
           },
           "consumes": "",
-          "deps": {
-            "requests": {
-              "active": true,
-              "kind": "prod",
-              "version": "2.33"
-            }
-          },
+          "deps": {},
           "ext": "py",
           "feature": {
+            "carries": {},
             "fullset": [],
             "trim": true
           },
+          "make": {
+            "unix": [
+              "clean",
+              "publish"
+            ]
+          },
           "module": {
-            "goversion": "",
-            "name": "elementdemo",
-            "package": "",
-            "path": ""
+            "name": "elementdemo"
           },
           "name": "py",
           "origname": "",
@@ -4002,8 +6092,11 @@
           },
           "package": "@voxgig/sdkgen",
           "provides": {
+            "binary": true,
+            "option": 5,
             "schema": true,
-            "sekreto": true
+            "sekreto": true,
+            "sign": true
           },
           "publish": {
             "recipe": true,
@@ -4030,11 +6123,21 @@
             },
             "version": "0.1.0"
           },
+          "sign": {
+            "digest": [
+              "sha256",
+              "sha512"
+            ]
+          },
           "srcfeature": false,
           "superseded": [
             "test/struct_runner.py"
           ],
           "surface": "",
+          "term": {
+            "noun": "",
+            "word": ""
+          },
           "title": "Python"
         },
         "ts": {
@@ -4044,6 +6147,9 @@
             "url": ""
           },
           "base": "node_modules/@voxgig/sdkgen/project/.sdk",
+          "codec": {
+            "tier": "resumable"
+          },
           "comment": {
             "line": "//"
           },
@@ -4062,14 +6168,17 @@
           },
           "ext": "ts",
           "feature": {
+            "carries": {},
             "fullset": [],
             "trim": true
           },
+          "make": {
+            "unix": [
+              "publish"
+            ]
+          },
           "module": {
-            "goversion": "",
-            "name": "elementdemo",
-            "package": "",
-            "path": ""
+            "name": "elementdemo"
           },
           "name": "ts",
           "origname": "",
@@ -4083,8 +6192,11 @@
           },
           "package": "@voxgig/sdkgen",
           "provides": {
+            "binary": true,
+            "option": 5,
             "schema": true,
-            "sekreto": true
+            "sekreto": true,
+            "sign": true
           },
           "publish": {
             "recipe": true,
@@ -4111,6 +6223,12 @@
             },
             "version": "0.1.0"
           },
+          "sign": {
+            "digest": [
+              "sha256",
+              "sha512"
+            ]
+          },
           "superseded": [
             "test/runner.ts",
             "test/vendor/omni/compat.ts",
@@ -4120,6 +6238,10 @@
             "src/feature/secrets/sekreto/provider/http.ts"
           ],
           "surface": "",
+          "term": {
+            "noun": "",
+            "word": ""
+          },
           "title": "TypeScript"
         }
       },

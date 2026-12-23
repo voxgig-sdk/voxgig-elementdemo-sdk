@@ -6,9 +6,9 @@
 #          echo '{...}' | <cli> <entity> create  body on stdin
 #
 # Dispatches into the sourced library: <entity> <op> becomes the generated
-# elementdemo_<entity>_<op> function. Configuration is the library's own
-# (ELEMENTDEMO_BASE, ELEMENTDEMO_MODE, ELEMENTDEMO_STORE, and the per-feature
-# switches) — see the README.
+# elementdemo_<entity>_<op> function. Configuration is the library's own,
+# read through its option table (ELEMENTDEMO_BASE, ELEMENTDEMO_TEST_ACTIVE,
+# ELEMENTDEMO_STORE, and the per-feature switches) — see the README.
 
 set -euo pipefail
 

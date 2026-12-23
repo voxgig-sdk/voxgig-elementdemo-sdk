@@ -2,15 +2,25 @@ package sdktest
 
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net/url"
 	"reflect"
+	"regexp"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	sdk "github.com/voxgig-sdk/voxgig-elementdemo-sdk/go"
+	"github.com/voxgig-sdk/voxgig-elementdemo-sdk/go/core"
 )
 
 // Features with a corpus section are read from the corpus itself (see
@@ -29,14 +39,23 @@ type fcOp struct {
 
 // fcFetcher builds a scripted transport from a case's `res` list. Responses
 // are consumed in order and the last one repeats, so a case that does not
-// care how many attempts happen need only declare one.
-func fcFetcher(res []any) sdk.FetcherFunc {
+// care how many attempts happen need only declare one. Each URL it is sent is
+// kept in sent, with the time it was sent and its headers and body; a `cut`
+// response is one whose body stops before its end.
+func fcFetcher(res []any, sent *fcSent) sdk.FetcherFunc {
 	n := -1
 	return func(ctx *sdk.Context, fullurl string, fetchdef map[string]any) (any, error) {
+		sent.mu.Lock()
 		n++
+		at := n
+		sent.at = append(sent.at, time.Now().UnixMilli())
+		sent.url = append(sent.url, fullurl)
+		reqheaders, _ := fetchdef["headers"].(map[string]any)
+		sent.got = append(sent.got, fcGot{headers: reqheaders, body: fetchdef["body"]})
+		sent.mu.Unlock()
 		var spec map[string]any
 		if len(res) > 0 {
-			i := n
+			i := at
 			if i >= len(res) {
 				i = len(res) - 1
 			}
@@ -44,6 +63,20 @@ func fcFetcher(res []any) sdk.FetcherFunc {
 		}
 		if spec == nil {
 			spec = map[string]any{}
+		}
+
+		// A delay answers that many ms later, or fails once the request's
+		// context is done, as the SDK's own transport does.
+		if d, ok := fcNum(spec["delay"]); ok {
+			signal, _ := fetchdef["signal"].(context.Context)
+			if signal == nil {
+				signal = context.Background()
+			}
+			select {
+			case <-time.After(time.Duration(d) * time.Millisecond):
+			case <-signal.Done():
+				return nil, signal.Err()
+			}
 		}
 
 		if thrown, _ := spec["throw"].(bool); thrown {
@@ -78,6 +111,17 @@ func fcFetcher(res []any) sdk.FetcherFunc {
 		// than a mis-shaped script.
 		raw, _ := json.Marshal(body)
 
+		if cut, _ := spec["cut"].(bool); cut {
+			return map[string]any{
+				"status":     status,
+				"statusText": statusText,
+				"headers":    headers,
+				"json":       (func() any)(func() any { return nil }),
+				"body":       string(raw[:len(raw)/2]),
+				"unreadable": true,
+			}, nil
+		}
+
 		return map[string]any{
 			"status":     status,
 			"statusText": statusText,
@@ -88,16 +132,125 @@ func fcFetcher(res []any) sdk.FetcherFunc {
 	}
 }
 
+// fcSent records each request the transport saw, and when.
+type fcSent struct {
+	mu  sync.Mutex
+	at  []int64
+	url []string
+	got []fcGot
+}
+
+type fcGot struct {
+	headers map[string]any
+	body    any
+}
+
+// A `direct` step's stand-in for an operation.
+var fcDirect = fcOp{key: "direct", method: "direct"}
+
+// fcBusiest is the most requests seen in any window of ms.
+func (sent *fcSent) fcBusiest(ms int64) int {
+	most := 0
+	for _, from := range sent.at {
+		n := 0
+		for _, t := range sent.at {
+			if from <= t && t < from+ms {
+				n++
+			}
+		}
+		if n > most {
+			most = n
+		}
+	}
+	return most
+}
+
 func fcClient(kase map[string]any) *sdk.ElementdemoSDK {
+	return fcClientSent(kase, &fcSent{})
+}
+
+func fcClientSent(kase map[string]any, sent *fcSent) *sdk.ElementdemoSDK {
 	res, _ := kase["res"].([]any)
-	opts := map[string]any{
-		"test":    map[string]any{"active": true},
-		"utility": map[string]any{"fetcher": fcFetcher(res)},
+	return newClient(fcOptions(kase, fcFetcher(res, sent)))
+}
+
+// A case's `options` are client options beside its features: a credential,
+// a seam, even `test` itself. A key a token became is a dotted path.
+func fcOptions(kase map[string]any, fetcher any) map[string]any {
+	opts := map[string]any{}
+	place(opts, pathOf("test.active"), true)
+	given := map[string]any{}
+	options := core.ToMapAny(kase["options"])
+	for _, key := range fcKeys(options) {
+		place(given, key, options[key])
 	}
-	if f, ok := kase["feature"]; ok {
-		opts["feature"] = f
+	for k, v := range given {
+		opts[k] = v
 	}
-	return newClient(opts)
+	if f := fcScripted(kase["feature"]); nil != f {
+		place(opts, pathOf("feature"), f, true)
+	}
+	place(opts, pathOf("utility"), map[string]any{"fetcher": fetcher}, true)
+	return opts
+}
+
+// A case's features, with the mock transport off where the case names no
+// test feature itself, so test mode answers from the case's script.
+func fcScripted(feature any) any {
+	carried, _ := sdk.MakeConfig()["feature"].(map[string]any)
+	list, listed := feature.([]any)
+	if _, has := carried["test"]; !has || (nil != feature && !listed) {
+		return feature
+	}
+	for _, item := range list {
+		if entry, _ := item.(map[string]any); "test" == entry["name"] {
+			return feature
+		}
+	}
+	return append(append([]any{}, list...), map[string]any{"name": "test", "active": false})
+}
+
+func fcKeys(m map[string]any) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+// A case names an option by its id, or a path it was set at, and may give it
+// in a former form: each is placed where this SDK sets it, before tokens are
+// read, so a token stays as the case wrote it.
+func fcTranslated(kase map[string]any) map[string]any {
+	given := map[string]any{}
+	for k, v := range core.ToMapAny(kase["options"]) {
+		given[k] = v
+	}
+	if f, has := kase["feature"]; has {
+		given["feature"] = f
+	}
+	options := translated(given)
+	keys := strings.Split(pathOf("feature"), ".")
+	holder := options
+	for _, key := range keys[:len(keys)-1] {
+		if holder, _ = holder[key].(map[string]any); nil == holder {
+			break
+		}
+	}
+	out := map[string]any{}
+	for k, v := range kase {
+		out[k] = v
+	}
+	delete(out, "feature")
+	if nil != holder {
+		if feature, has := holder[keys[len(keys)-1]]; has {
+			out["feature"] = feature
+			delete(holder, keys[len(keys)-1])
+		}
+	}
+	out["options"] = options
+	return out
 }
 
 // fcCandidates lists the operations this SDK declares, in a stable order.
@@ -185,6 +338,10 @@ func fcCandidates(client *sdk.ElementdemoSDK) []fcOp {
 
 // fcInvoke performs one operation on a client, by entity name and method.
 func fcInvoke(client *sdk.ElementdemoSDK, op fcOp, ctrl map[string]any) error {
+	return fcInvokeArgs(client, op, map[string]any{}, ctrl)
+}
+
+func fcInvokeArgs(client *sdk.ElementdemoSDK, op fcOp, args map[string]any, ctrl map[string]any) error {
 	cv := reflect.ValueOf(client)
 	ct := cv.Type()
 	mapType := reflect.TypeOf(map[string]any{})
@@ -208,7 +365,7 @@ func fcInvoke(client *sdk.ElementdemoSDK, op fcOp, ctrl map[string]any) error {
 			return fmt.Errorf("no method %s on entity %s", op.method, op.accessor)
 		}
 		rets := om.Call([]reflect.Value{
-			reflect.ValueOf(map[string]any{}),
+			reflect.ValueOf(args),
 			reflect.ValueOf(ctrl),
 		})
 		if err, ok := rets[1].Interface().(error); ok && err != nil {
@@ -223,10 +380,13 @@ func fcInvoke(client *sdk.ElementdemoSDK, op fcOp, ctrl map[string]any) error {
 // completes against a plain 200 with no feature active. Declared operations
 // are not all callable with no arguments (a required path parameter, a body),
 // and a case failing for that reason would read as a feature defect.
-func fcUsableOps(want int) []fcOp {
+func fcUsableOps(want int, acts []string) []fcOp {
 	picked := []fcOp{}
 	probe := fcClient(map[string]any{})
 	for _, cand := range fcCandidates(probe) {
+		if acts != nil && !slices.Contains(acts, strings.ToLower(cand.method)) {
+			continue
+		}
 		client := fcClient(map[string]any{})
 		if err := fcInvoke(client, cand, map[string]any{}); err != nil {
 			continue
@@ -237,6 +397,403 @@ func fcUsableOps(want int) []fcOp {
 		}
 	}
 	return picked
+}
+
+// fcActsOn names the operations a feature acts on, where its ops option does.
+func fcActsOn(feature string) []string {
+	node := sdk.SharedConfig()
+	for _, key := range []string{"feature", feature, "options"} {
+		node, _ = node[key].(map[string]any)
+	}
+	named, ok := node["ops"].([]any)
+	if !ok {
+		return nil
+	}
+	acts := []string{}
+	for _, op := range named {
+		acts = append(acts, fmt.Sprint(op))
+	}
+	return acts
+}
+
+// fcUsablePair finds a read and a write of one entity (#READ, #WRITE), each
+// driven as fcUsableOps drives an op.
+func fcUsablePair() (fcOp, fcOp, bool) {
+	reads := map[string]fcOp{}
+	writes := map[string]fcOp{}
+	for _, cand := range fcCandidates(fcClient(map[string]any{})) {
+		role := ""
+		switch strings.ToLower(cand.method) {
+		case "list", "load":
+			role = "read"
+		case "create", "update", "patch", "remove":
+			role = "write"
+		}
+		seen := reads
+		if role == "write" {
+			seen = writes
+		}
+		if _, done := seen[cand.accessor]; role == "" || done {
+			continue
+		}
+		if err := fcInvoke(fcClient(map[string]any{}), cand, map[string]any{}); err != nil {
+			continue
+		}
+		seen[cand.accessor] = cand
+		read, okr := reads[cand.accessor]
+		write, okw := writes[cand.accessor]
+		if okr && okw {
+			return read, write, true
+		}
+	}
+	return fcOp{}, fcOp{}, false
+}
+
+// fcUsableItem finds a write of one entity (#ITEM) that completes when driven
+// with fcItemArgs.
+func fcUsableItem(entity string) (fcOp, bool) {
+	for _, cand := range fcCandidates(fcClient(map[string]any{})) {
+		switch strings.ToLower(cand.method) {
+		case "update", "patch", "remove":
+		default:
+			continue
+		}
+		if cand.accessor != entity {
+			continue
+		}
+		if err := fcInvokeArgs(fcClient(map[string]any{}), cand, fcItemArgs(), map[string]any{}); err == nil {
+			return cand, true
+		}
+	}
+	return fcOp{}, false
+}
+
+func fcItemArgs() map[string]any {
+	return map[string]any{"id": "corpus-item"}
+}
+
+// fcPoints reads an operation's endpoints from the client's config.
+func fcPoints(client *sdk.ElementdemoSDK, op fcOp) []any {
+	entity, opname, _ := strings.Cut(op.key, ".")
+	node := any(client.GetRootCtx().Config)
+	for _, key := range []string{"entity", entity, "op", opname, "points"} {
+		m, _ := node.(map[string]any)
+		node = m[key]
+	}
+	points, _ := node.([]any)
+	return points
+}
+
+func fcAction(point any) (string, []any) {
+	pm, _ := point.(map[string]any)
+	sel, _ := pm["select"].(map[string]any)
+	name, _ := sel["$action"].(string)
+	exist, _ := sel["exist"].([]any)
+	return name, exist
+}
+
+// fcUsableAction finds #ACTION and #ACTNAME: an operation with an action
+// every endpoint carrying it needs a field for, read from the config rather
+// than driven.
+func fcUsableAction() (fcOp, string, bool) {
+	probe := fcClient(map[string]any{})
+	for _, cand := range fcCandidates(probe) {
+		points := fcPoints(probe, cand)
+		for _, pt := range points {
+			name, _ := fcAction(pt)
+			every := name != ""
+			for _, other := range points {
+				if act, exist := fcAction(other); act == name && len(exist) == 0 {
+					every = false
+				}
+			}
+			if every {
+				return cand, name, true
+			}
+		}
+	}
+	return fcOp{}, "", false
+}
+
+// fcUsableAlt finds #ALT and #ACCEPT: an operation whose one endpoint
+// declares a response type beside its first, driven as fcUsableOps drives one.
+func fcUsableAlt() (fcOp, string, bool) {
+	probe := fcClient(map[string]any{})
+	for _, cand := range fcCandidates(probe) {
+		points := fcPoints(probe, cand)
+		if len(points) != 1 {
+			continue
+		}
+		pm, _ := points[0].(map[string]any)
+		res, _ := pm["response"].(map[string]any)
+		alts, _ := res["alternatives"].([]any)
+		if len(alts) == 0 {
+			continue
+		}
+		first, _ := alts[0].(map[string]any)
+		accept, _ := first["media"].(string)
+		if accept == "" {
+			continue
+		}
+		if err := fcInvoke(fcClient(map[string]any{}), cand, map[string]any{}); err == nil {
+			return cand, accept, true
+		}
+	}
+	return fcOp{}, "", false
+}
+
+// fcSunk keeps what a case's #SINK and #FAILSINK functions are called with.
+type fcSunk struct {
+	mu  sync.Mutex
+	got []any
+}
+
+// fcSinks turns each option written #SINK or #FAILSINK into a function that
+// keeps what it is called with; #FAILSINK then panics.
+func fcSinks(node any, sunk *fcSunk) any {
+	switch v := node.(type) {
+	case string:
+		if v == "#SINK" || v == "#FAILSINK" {
+			return func(value map[string]any) {
+				sunk.mu.Lock()
+				sunk.got = append(sunk.got, value)
+				sunk.mu.Unlock()
+				if v == "#FAILSINK" {
+					panic("corpus sink failure")
+				}
+			}
+		}
+	case []any:
+		out := make([]any, len(v))
+		for i, item := range v {
+			out[i] = fcSinks(item, sunk)
+		}
+		return out
+	case map[string]any:
+		out := map[string]any{}
+		for k, item := range v {
+			out[k] = fcSinks(item, sunk)
+		}
+		return out
+	}
+	return node
+}
+
+// fcRefusal checks a `refused` case: construction fails, naming the text.
+func fcRefusal(t *testing.T, kase map[string]any, label string) {
+	t.Helper()
+	want, _ := kase["refused"].(string)
+	refusing := map[string]any{"options": kase["options"], "feature": fcSinks(kase["feature"], &fcSunk{})}
+	_, err := sdk.NewElementdemoSDK(fcOptions(refusing, fcFetcher(nil, &fcSent{})))
+	if err == nil {
+		t.Errorf("%s: the client was built, want it refused naming %s", label, want)
+	} else if !strings.Contains(err.Error(), want) {
+		t.Errorf("%s: refused with %q, which does not name %s", label, err.Error(), want)
+	}
+}
+
+// fcStreamArgs reads one operation through the entity's Stream, and reports
+// how many items it yielded before it ended or failed.
+func fcStreamArgs(client *sdk.ElementdemoSDK, op fcOp, args map[string]any, ctrl map[string]any) (int, error) {
+	cv := reflect.ValueOf(client)
+	ct := cv.Type()
+	mapType := reflect.TypeOf(map[string]any{})
+
+	for i := 0; i < ct.NumMethod(); i++ {
+		mt := ct.Method(i).Type
+		if mt.NumIn() != 2 || mt.NumOut() != 1 || mt.In(1) != mapType {
+			continue
+		}
+		ent := cv.Method(i).Call([]reflect.Value{reflect.ValueOf(map[string]any(nil))})[0]
+		gn := ent.MethodByName("GetName")
+		if !gn.IsValid() || gn.Type().NumIn() != 0 || gn.Type().NumOut() != 1 ||
+			gn.Type().Out(0).Kind() != reflect.String {
+			continue
+		}
+		if gn.Call(nil)[0].String() != op.accessor {
+			continue
+		}
+		streamer, ok := ent.Interface().(interface {
+			Stream(string, map[string]any, map[string]any) <-chan sdk.StreamItem
+		})
+		if !ok {
+			return 0, fmt.Errorf("no Stream on entity %s", op.accessor)
+		}
+		items := 0
+		for item := range streamer.Stream(strings.ToLower(op.method), args,
+			map[string]any{"ctrl": ctrl}) {
+			if item.Err != nil {
+				return items, item.Err
+			}
+			items++
+		}
+		return items, nil
+	}
+	return 0, fmt.Errorf("no entity accessor for %s", op.accessor)
+}
+
+// fcShaped fails a field present in the wrong shape rather than skipping it,
+// as the other runners do by comparing it.
+func fcShaped[T any](t *testing.T, kase map[string]any, field string, label string) (T, bool) {
+	t.Helper()
+	var zero T
+	raw, has := kase[field]
+	if !has || nil == raw {
+		return zero, false
+	}
+	val, ok := raw.(T)
+	if !ok {
+		t.Errorf("%s: %s has the wrong shape: %v", label, field, raw)
+	}
+	return val, ok
+}
+
+// fcCheckSent checks each request a case expects, in order: its path, its
+// whole query, the headers it names, matched in any case and nil where one
+// must be absent, and its body as the text sent. A path is compared without
+// its leading slash, which an SDK with no base omits.
+func fcCheckSent(t *testing.T, sent []string, got []fcGot, expect []any, label string) {
+	t.Helper()
+	if len(sent) != len(expect) {
+		t.Errorf("%s: %d request(s) sent, want %d: %s", label, len(sent), len(expect),
+			strings.Join(sent, " | "))
+		return
+	}
+	for i, raw := range expect {
+		want, _ := raw.(map[string]any)
+		u, err := url.Parse(sent[i])
+		if err != nil {
+			t.Errorf("%s: request %d: %v", label, i, err)
+			continue
+		}
+		if path, ok := want["path"].(string); ok &&
+			strings.TrimLeft(u.Path, "/") != strings.TrimLeft(path, "/") {
+			t.Errorf("%s: request %d path: got %q, want %q", label, i, u.Path, path)
+		}
+		if wq, ok := want["query"].(map[string]any); ok {
+			got := map[string]any{}
+			for k, v := range u.Query() {
+				got[k] = v[len(v)-1]
+			}
+			if fmt.Sprintf("%v", got) != fmt.Sprintf("%v", wq) {
+				t.Errorf("%s: request %d query: got %v, want %v", label, i, got, wq)
+			}
+		}
+		if wh, ok := want["headers"].(map[string]any); ok {
+			for name, wv := range wh {
+				var gv any
+				for k, v := range got[i].headers {
+					if strings.EqualFold(k, name) {
+						gv = v
+					}
+				}
+				if fmt.Sprintf("%v", gv) != fmt.Sprintf("%v", wv) {
+					t.Errorf("%s: request %d header %s: got %v, want %v", label, i, name, gv, wv)
+				}
+			}
+		}
+		if wb, ok := want["body"]; ok && wb != nil {
+			if fmt.Sprintf("%v", got[i].body) != fmt.Sprintf("%v", wb) {
+				t.Errorf("%s: request %d body: got %v, want %v", label, i, got[i].body, wb)
+			}
+		}
+	}
+}
+
+// fcStep runs one step: it may wait before its call, may add request headers
+// for its call, may cancel its call `cancel` ms after it starts, and may pass
+// `args` as the operation's first argument. A `stream` step reads the
+// operation through Stream, and `items` is how many it yields. The call must
+// settle `within` ms of its start.
+func fcStep(client *sdk.ElementdemoSDK, op fcOp, step map[string]any, ctrl map[string]any) error {
+	if wait, ok := fcNum(step["wait"]); ok {
+		time.Sleep(time.Duration(wait) * time.Millisecond)
+	}
+	started := time.Now()
+	if after, ok := fcNum(step["cancel"]); ok {
+		signal, cancel := context.WithCancel(context.Background())
+		timer := time.AfterFunc(time.Duration(after)*time.Millisecond, cancel)
+		defer timer.Stop()
+		defer cancel()
+		withsignal := map[string]any{"signal": signal}
+		for k, v := range ctrl {
+			withsignal[k] = v
+		}
+		ctrl = withsignal
+	}
+	err := fcStepCall(client, op, step, ctrl)
+	if within, ok := fcNum(step["within"]); ok {
+		if took := time.Since(started).Milliseconds(); float64(took) > within {
+			return fmt.Errorf("%s: settled after %d ms, want within %v ms (%v)", op.key, took, within, err)
+		}
+	}
+	return err
+}
+
+func fcStepCall(client *sdk.ElementdemoSDK, op fcOp, step map[string]any, ctrl map[string]any) error {
+	if extra, ok := step["headers"].(map[string]any); ok {
+		headers := map[string]any{}
+		for k, v := range core.ToMapAny(ctrl["headers"]) {
+			headers[k] = v
+		}
+		for k, v := range extra {
+			headers[k] = v
+		}
+		withheaders := map[string]any{"headers": headers}
+		for k, v := range ctrl {
+			if "headers" != k {
+				withheaders[k] = v
+			}
+		}
+		ctrl = withheaders
+	}
+	// A `direct` step is a raw request, which fails unless it answers 2xx.
+	if direct, ok := step["direct"].(map[string]any); ok {
+		fetchargs := map[string]any{"ctrl": ctrl}
+		for k, v := range direct {
+			fetchargs[k] = v
+		}
+		res, err := client.Direct(fetchargs)
+		if err == nil && true != res["ok"] {
+			err, _ = res["err"].(error)
+			if err == nil {
+				err = fmt.Errorf("direct: %v", res["status"])
+			}
+		}
+		return err
+	}
+	args, _ := step["args"].(map[string]any)
+	if args == nil {
+		args = map[string]any{}
+	}
+	if stream, _ := step["stream"].(bool); stream {
+		items, err := fcStreamArgs(client, op, args, ctrl)
+		if want, ok := fcNum(step["items"]); ok && err == nil && float64(items) != want {
+			return fmt.Errorf("%s: streamed %d item(s), want %v", op.key, items, want)
+		}
+		return err
+	}
+	return fcInvokeArgs(client, op, args, ctrl)
+}
+
+// fcCalls runs a step once, or with `together: N` as N overlapping calls,
+// and returns each call's error.
+func fcCalls(client *sdk.ElementdemoSDK, op fcOp, step map[string]any, ctrl map[string]any) []error {
+	n := 1
+	if together, ok := fcNum(step["together"]); ok {
+		n = int(together)
+	}
+	errs := make([]error, n)
+	var wg sync.WaitGroup
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			errs[i] = fcStep(client, op, step, ctrl)
+		}(i)
+	}
+	wg.Wait()
+	return errs
 }
 
 // fcResolve replaces #OPn throughout a case, keys included.
@@ -308,7 +865,12 @@ func fcNum(v any) (float64, bool) {
 	return 0, false
 }
 
-func fcSubset(t *testing.T, actual any, expect any, path string) {
+type fcReporter interface {
+	Helper()
+	Errorf(format string, args ...any)
+}
+
+func fcSubset(t fcReporter, actual any, expect any, path string) {
 	t.Helper()
 
 	if em, ok := expect.(map[string]any); ok {
@@ -319,6 +881,18 @@ func fcSubset(t *testing.T, actual any, expect any, path string) {
 				continue
 			}
 			fcSubset(t, got, want, path+"."+k)
+		}
+		return
+	}
+
+	if el, ok := expect.([]any); ok {
+		av := reflect.ValueOf(actual)
+		if actual == nil || (av.Kind() != reflect.Slice && av.Kind() != reflect.Array) || av.Len() != len(el) {
+			t.Errorf("%s: want %d item(s), got %v", path, len(el), actual)
+			return
+		}
+		for i, want := range el {
+			fcSubset(t, av.Index(i).Interface(), want, fmt.Sprintf("%s[%d]", path, i))
 		}
 		return
 	}
@@ -373,6 +947,369 @@ func fcMember(actual any, key string) (any, bool) {
 	return nil, false
 }
 
+// A binary slot the corpus can drive: the first read slot, by entity then
+// slot name, whose entity can also write one. `#SLOT1` names it, and `#MEDIA`
+// is the media type its read declares.
+type fcSlotRef struct {
+	entity string
+	slot   string
+	media  string
+	params map[string]any
+}
+
+// The handle a slot's Binary method answers, as far as the corpus drives it.
+type fcBinaryHandle interface {
+	Bytes(gctx context.Context, opts map[string]any, ctrl map[string]any) ([]byte, error)
+	Put(gctx context.Context, source any, opts map[string]any, ctrl map[string]any) (sdk.ElementdemoEntityBase, error)
+	Info() (map[string]any, error)
+}
+
+var fcParamRe = regexp.MustCompile(`^\{(.+)\}$`)
+
+func fcOpPoints(ops map[string]any, name string) []map[string]any {
+	op, _ := ops[name].(map[string]any)
+	list, _ := op["points"].([]any)
+	out := []map[string]any{}
+	for _, pt := range list {
+		if m, ok := pt.(map[string]any); ok {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+func fcSlotOf(point map[string]any) string {
+	sel, _ := point["select"].(map[string]any)
+	if action, ok := sel["$action"]; ok && nil != action {
+		return fmt.Sprint(action)
+	}
+	return ""
+}
+
+func fcRawBinary(part any) bool {
+	m, _ := part.(map[string]any)
+	binary, _ := m["binary"].(bool)
+	return "raw" == m["kind"] && binary
+}
+
+func fcSlotFor(client *sdk.ElementdemoSDK) *fcSlotRef {
+	config := sdk.SharedConfig()
+	entities, _ := config["entity"].(map[string]any)
+	have := map[string]bool{}
+	for _, op := range fcCandidates(client) {
+		have[op.accessor] = true
+	}
+	names := []string{}
+	for name := range entities {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		if !have[name] {
+			continue
+		}
+		entity, _ := entities[name].(map[string]any)
+		ops, _ := entity["op"].(map[string]any)
+		writes := map[string]bool{}
+		for _, opname := range []string{"update", "patch", "create"} {
+			for _, pt := range fcOpPoints(ops, opname) {
+				if fcRawBinary(pt["body"]) {
+					writes[fcSlotOf(pt)] = true
+				}
+			}
+		}
+		reads := []map[string]any{}
+		for _, pt := range fcOpPoints(ops, "load") {
+			if fcRawBinary(pt["response"]) {
+				reads = append(reads, pt)
+			}
+		}
+		sort.SliceStable(reads, func(i, j int) bool { return fcSlotOf(reads[i]) < fcSlotOf(reads[j]) })
+		for _, read := range reads {
+			if !writes[fcSlotOf(read)] {
+				continue
+			}
+			params := map[string]any{}
+			parts, _ := read["parts"].([]any)
+			for _, part := range parts {
+				if m := fcParamRe.FindStringSubmatch(fmt.Sprint(part)); nil != m {
+					params[m[1]] = "p1"
+				}
+			}
+			response, _ := read["response"].(map[string]any)
+			return &fcSlotRef{entity: name, slot: fcSlotOf(read),
+				media: fmt.Sprint(response["media"]), params: params}
+		}
+	}
+	return nil
+}
+
+// The text a case states as a string or as a repeat rule.
+func fcCaseText(body any) string {
+	if text, ok := body.(string); ok {
+		return text
+	}
+	if m, ok := body.(map[string]any); ok && nil != m["repeat"] {
+		times, _ := fcNum(m["times"])
+		return strings.Repeat(fmt.Sprint(m["repeat"]), int(times))
+	}
+	return ""
+}
+
+// A scripted transport for byte bodies, answering as the real fetcher does:
+// a raw success body as a reader, anything else as text with a JSON thunk.
+// Every request is kept as it was sent.
+func fcBytesFetcher(res []any, sent *[]map[string]any) sdk.FetcherFunc {
+	n := -1
+	return func(ctx *sdk.Context, fullurl string, fetchdef map[string]any) (any, error) {
+		n++
+		headers := map[string]any{}
+		if h, ok := fetchdef["headers"].(map[string]any); ok {
+			for k, v := range h {
+				headers[strings.ToLower(k)] = fmt.Sprint(v)
+			}
+		}
+		body := ""
+		switch b := fetchdef["body"].(type) {
+		case string:
+			body = b
+		case []byte:
+			body = string(b)
+		case io.Reader:
+			whole, err := io.ReadAll(b)
+			if err != nil {
+				return nil, err
+			}
+			body = string(whole)
+		case nil:
+		default:
+			body = fmt.Sprint(b)
+		}
+		*sent = append(*sent, map[string]any{"headers": headers, "body": body})
+
+		spec := map[string]any{}
+		if 0 < len(res) {
+			i := n
+			if i >= len(res) {
+				i = len(res) - 1
+			}
+			spec, _ = res[i].(map[string]any)
+		}
+		status := 200
+		if s, ok := fcNum(spec["status"]); ok {
+			status = int(s)
+		}
+		statusText := "OK"
+		if status >= 400 {
+			statusText = "ERR"
+		}
+		answer := map[string]any{}
+		if h, ok := spec["headers"].(map[string]any); ok {
+			for k, v := range h {
+				answer[strings.ToLower(k)] = fmt.Sprint(v)
+			}
+		}
+		text := fcCaseText(spec["body"])
+		if nil != ctx && status < 400 {
+			if response, _ := ctx.Point["response"].(map[string]any); "raw" == response["kind"] {
+				return map[string]any{
+					"status":     status,
+					"statusText": statusText,
+					"headers":    answer,
+					"body":       io.NopCloser(bytes.NewReader([]byte(text))),
+				}, nil
+			}
+		}
+		var parsed any
+		unreadable := false
+		if "" != strings.TrimSpace(text) {
+			unreadable = nil != json.Unmarshal([]byte(text), &parsed)
+		}
+		return map[string]any{
+			"status":     status,
+			"statusText": statusText,
+			"headers":    answer,
+			"json":       (func() any)(func() any { return parsed }),
+			"body":       text,
+			"unreadable": unreadable,
+		}, nil
+	}
+}
+
+// fcEntity is the entity named, as its client accessor answers it.
+func fcEntity(client *sdk.ElementdemoSDK, name string) reflect.Value {
+	cv := reflect.ValueOf(client)
+	mapType := reflect.TypeOf(map[string]any{})
+	for i := 0; i < cv.Type().NumMethod(); i++ {
+		mt := cv.Type().Method(i).Type
+		if mt.NumIn() != 2 || mt.NumOut() != 1 || mt.In(1) != mapType {
+			continue
+		}
+		ent := cv.Method(i).Call([]reflect.Value{reflect.ValueOf(map[string]any(nil))})[0]
+		for reflect.Interface == ent.Kind() && !ent.IsNil() {
+			ent = ent.Elem()
+		}
+		gn := ent.MethodByName("GetName")
+		if gn.IsValid() && gn.Type().NumIn() == 0 && gn.Type().NumOut() == 1 &&
+			gn.Type().Out(0).Kind() == reflect.String && name == gn.Call(nil)[0].String() {
+			return ent
+		}
+	}
+	return reflect.Value{}
+}
+
+// A feature.binary case: one handle call on #SLOT1, and what it resolved to,
+// what it refused with, what the handle records, and what was sent. Every
+// failure names the case.
+func fcRunBinaryCase(kase map[string]any, ref *fcSlotRef) []string {
+	label := fmt.Sprint(kase["name"])
+	failed := []string{}
+	fail := func(format string, args ...any) {
+		failed = append(failed, label+": "+fmt.Sprintf(format, args...))
+	}
+
+	res, _ := kase["res"].([]any)
+	if 0 == len(res) {
+		res = []any{map[string]any{"status": 200, "body": ""}}
+	}
+	sent := []map[string]any{}
+	opts := map[string]any{}
+	options := core.ToMapAny(kase["options"])
+	for _, key := range fcKeys(options) {
+		place(opts, key, options[key])
+	}
+	place(opts, pathOf("test.active"), true)
+	if f := fcScripted(kase["feature"]); nil != f {
+		place(opts, pathOf("feature"), f, true)
+	}
+	place(opts, pathOf("utility"), map[string]any{"fetcher": fcBytesFetcher(res, &sent)}, true)
+	client, err := sdk.NewElementdemoSDK(opts)
+	if nil != err {
+		fail("client: %v", err)
+		return failed
+	}
+
+	ent := fcEntity(client, ref.entity)
+	if !ent.IsValid() {
+		fail("no entity %s", ref.entity)
+		return failed
+	}
+	for _, method := range []string{"Data", "Match"} {
+		ent.MethodByName(method).Call([]reflect.Value{reflect.ValueOf(any(ref.params))})
+	}
+	bm := ent.MethodByName("Binary")
+	if !bm.IsValid() || 1 < bm.Type().NumIn() || 1 != bm.Type().NumOut() {
+		fail("entity %s has no Binary handle", ref.entity)
+		return failed
+	}
+	args := []reflect.Value{}
+	if 1 == bm.Type().NumIn() {
+		args = append(args, reflect.ValueOf(ref.slot))
+	}
+	handle, ok := bm.Call(args)[0].Interface().(fcBinaryHandle)
+	if !ok {
+		fail("the Binary handle does not answer Bytes, Put and Info")
+		return failed
+	}
+
+	call, _ := kase["slot"].(map[string]any)
+	callOpts, _ := call["opts"].(map[string]any)
+	callCtrl, _ := call["ctrl"].(map[string]any)
+	var got []byte
+	if "put" == call["call"] {
+		_, err = handle.Put(context.Background(), fcCaseText(call["source"]), callOpts, callCtrl)
+	} else {
+		got, err = handle.Bytes(context.Background(), callOpts, callCtrl)
+	}
+
+	out, _ := kase["out"].(map[string]any)
+	if want, has := out["err"]; !has || nil == want {
+		if nil != err {
+			fail("failed unexpectedly: %v", err)
+		}
+	} else if nil == err {
+		fail("was expected to fail, and did not")
+	} else {
+		var sdkerr *sdk.ElementdemoError
+		errors.As(err, &sdkerr)
+		code := fmt.Sprint(want)
+		if strings.HasPrefix(code, "status:") {
+			status, _ := strconv.Atoi(strings.TrimPrefix(code, "status:"))
+			if nil == sdkerr || status != sdkerr.Status {
+				fail("wrong status: got %v, want %d", err, status)
+			}
+		} else if nil == sdkerr || code != sdkerr.Code {
+			fail("wrong error code: got %v, want %q", err, code)
+		}
+	}
+
+	sub := &fcFailures{}
+	if want, has := out["bytes"]; has {
+		if string(got) != fcCaseText(want) {
+			fail("bytes: got %q, want %q", string(got), fcCaseText(want))
+		}
+	}
+	if want, has := out["info"]; has {
+		info, ierr := handle.Info()
+		if nil != ierr {
+			fail("info: %v", ierr)
+		}
+		fcSubset(sub, info, want, label+": info")
+	}
+	if want, has := out["sent"]; has {
+		if count, isnum := fcNum(want); isnum {
+			if int(count) != len(sent) {
+				fail("requests sent: got %d, want %d", len(sent), int(count))
+			}
+		} else if 0 == len(sent) {
+			fail("nothing was sent")
+		} else {
+			fcSubset(sub, sent[len(sent)-1], want, label+": sent")
+		}
+	}
+	return append(failed, sub.msgs...)
+}
+
+// fcFailures collects what fcSubset reports, so a case's failures are
+// listed under the case.
+type fcFailures struct {
+	msgs []string
+}
+
+func (f *fcFailures) Helper() {}
+
+func (f *fcFailures) Errorf(format string, args ...any) {
+	f.msgs = append(f.msgs, fmt.Sprintf(format, args...))
+}
+
+// fcRunBinary runs the feature.binary section against the first slot found.
+func fcRunBinary(t *testing.T, cases []any) {
+	ref := fcSlotFor(fcClient(map[string]any{}))
+	if nil == ref {
+		t.Logf("feature.binary: this SDK has no binary slot to drive")
+		t.Skip("this SDK has no binary slot the corpus can drive")
+	}
+	tokens := map[string]string{"#SLOT1": ref.slot, "#MEDIA": ref.media}
+	ran := 0
+	failed := []string{}
+	for _, raw := range cases {
+		given, _ := raw.(map[string]any)
+		if nil == given {
+			continue
+		}
+		kase, _ := fcResolve(fcTranslated(given), tokens).(map[string]any)
+		ran++
+		failed = append(failed, fcRunBinaryCase(kase, ref)...)
+	}
+	t.Logf("feature.binary: ran %d of %d case(s) against slot %q", ran, len(cases), ref.slot)
+	if 0 == ran {
+		t.Fatalf("every feature.binary case was skipped")
+	}
+	for _, msg := range failed {
+		t.Errorf("%s", msg)
+	}
+}
+
 func fcRecord(client *sdk.ElementdemoSDK, name string) any {
 	for _, f := range client.Features {
 		if f.GetName() == name {
@@ -383,8 +1320,7 @@ func fcRecord(client *sdk.ElementdemoSDK, name string) any {
 }
 
 // fcMissingFeature names the first feature a case composes that this SDK
-// does not generate, probed as a section's own feature is. Such a case is
-// skipped rather than failed.
+// does not generate. Such a case is skipped rather than failed.
 func fcMissingFeature(kase map[string]any, have map[string]bool) string {
 	var names []string
 	switch f := kase["feature"].(type) {
@@ -406,10 +1342,7 @@ func fcMissingFeature(kase map[string]any, have map[string]bool) string {
 	for _, name := range names {
 		known, seen := have[name]
 		if !seen {
-			probe := fcClient(map[string]any{
-				"feature": []any{map[string]any{"name": name, "active": true}},
-			})
-			known = fcRecord(probe, name) != nil
+			known = fhHasFeature(name)
 			have[name] = known
 		}
 		if !known {
@@ -419,16 +1352,180 @@ func fcMissingFeature(kase map[string]any, have map[string]bool) string {
 	return ""
 }
 
+// fcAbsent names, sorted, the features the cases compose that this SDK does
+// not generate, when every case composes one; else nil.
+func fcAbsent(cases []any, have map[string]bool) []string {
+	seen := map[string]bool{}
+	for _, raw := range cases {
+		kase, _ := raw.(map[string]any)
+		if kase == nil {
+			return nil
+		}
+		missing := fcMissingFeature(kase, have)
+		if missing == "" {
+			return nil
+		}
+		seen[missing] = true
+	}
+	if len(seen) == 0 {
+		return nil
+	}
+	names := make([]string, 0, len(seen))
+	for n := range seen {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	return names
+}
+
+// fcLacking names the first token a case uses that this SDK cannot drive.
+func fcLacking(encoded string, have map[string]bool) string {
+	for _, tok := range []string{"#ITEM", "#OTHER", "#ACTION", "#ACTNAME", "#ALT", "#ACCEPT", "#HMAC"} {
+		if !have[tok] && regexp.MustCompile(tok+`\b`).MatchString(encoded) {
+			return tok
+		}
+	}
+	return ""
+}
+
+// #HMAC: the name of a declared scheme that signs; where the case carries
+// `format`, one that signs with exactly that compiled format.
+func fcSigningScheme(client *sdk.ElementdemoSDK, format any) string {
+	schemes, _ := client.GetRootCtx().Config["schemes"].([]any)
+	want, _ := json.Marshal(format)
+	for _, s := range schemes {
+		sm := core.ToMapAny(s)
+		have, _ := json.Marshal(sm["hmac"])
+		if "hmac" == sm["kind"] && (nil == format || string(want) == string(have)) {
+			name, _ := sm["name"].(string)
+			return name
+		}
+	}
+	return ""
+}
+
+// fcRunCase runs one case: refused at construction, or its steps against a
+// client of its options, then what it expects was sent, sunk and recorded.
+func fcRunCase(t *testing.T, resolved map[string]any, byKey map[string]fcOp, feature string) {
+	t.Helper()
+	label, _ := resolved["name"].(string)
+	if _, refused := resolved["refused"]; refused {
+		fcRefusal(t, resolved, label)
+		return
+	}
+
+	sent := &fcSent{}
+	sunk := &fcSunk{}
+	resolved["feature"] = fcSinks(resolved["feature"], sunk)
+	client := fcClientSent(resolved, sent)
+
+	// A case-level ctrl is one control object every step shares.
+	shared, _ := resolved["ctrl"].(map[string]any)
+
+	steps, _ := resolved["op"].([]any)
+	for _, rawstep := range steps {
+		step, _ := rawstep.(map[string]any)
+		if step == nil {
+			continue
+		}
+		opkey, _ := step["op"].(string)
+		op, ok := byKey[opkey]
+		if _, direct := step["direct"]; direct {
+			op, ok, opkey = fcDirect, true, fcDirect.key
+		}
+		if !ok {
+			t.Errorf("%s: no operation %s", label, opkey)
+			continue
+		}
+		ctrl := map[string]any{}
+		if shared != nil {
+			ctrl = shared
+		}
+		if c, ok := step["ctrl"].(map[string]any); ok {
+			ctrl = c
+		}
+
+		wanterr, haserr := step["err"]
+
+		for _, err := range fcCalls(client, op, step, ctrl) {
+			if !haserr {
+				if err != nil {
+					t.Errorf("%s: %s failed unexpectedly: %v", label, opkey, err)
+				}
+				continue
+			}
+			if err == nil {
+				t.Errorf("%s: %s was expected to fail, and did not", label, opkey)
+				continue
+			}
+			if code, ok := wanterr.(string); ok {
+				// The CODE, not the message. The message is prefixed
+				// and humanised by makeError, so matching its text
+				// would pass on any error that happened to mention
+				// the word.
+				got := ""
+				var sdkerr *sdk.ElementdemoError
+				if errors.As(err, &sdkerr) {
+					got = sdkerr.Code
+				}
+				if got != code {
+					t.Errorf("%s: wrong error code: got %q (%v), want %q",
+						label, got, err, code)
+				}
+			}
+		}
+	}
+
+	if pace, ok := fcShaped[map[string]any](t, resolved, "pace", label); ok {
+		ms, _ := fcNum(pace["ms"])
+		max, _ := fcNum(pace["max"])
+		if most := sent.fcBusiest(int64(ms)); most > int(max) {
+			t.Errorf("%s: %d requests within %v ms, want at most %v", label, most, ms, max)
+		}
+	}
+
+	if expect, ok := fcShaped[[]any](t, resolved, "sent", label); ok {
+		fcCheckSent(t, sent.url, sent.got, expect, label)
+	}
+	if expect, ok := fcShaped[[]any](t, resolved, "sink", label); ok {
+		fcSubset(t, sunk.got, expect, label+": sink")
+	}
+	if "" != feature {
+		fcSubset(t, fcRecord(client, feature), resolved["out"], label+": _"+feature)
+	}
+}
+
+// The feature and option sections run under one test, as in ts, so skipping
+// TestFeatureCorpus skips both.
 func TestFeatureCorpus(t *testing.T) {
 	spec := loadTestSpec(t)
+	t.Run("feature", func(t *testing.T) { fcFeatureSections(t, spec) })
+	t.Run("option", func(t *testing.T) { fcOptionSections(t, spec) })
+}
 
+func fcFeatureSections(t *testing.T, spec map[string]any) {
 	featureSection := getSpec(spec, "feature")
 	if featureSection == nil {
 		t.Skip("this project's test.json has no `feature` section - recompile the corpus (create-sdkgen .sdk/test/feature/) to run these cases")
 	}
 
-	ops := fcUsableOps(2)
+	ops := fcUsableOps(2, nil)
 	have := map[string]bool{}
+	pairRead, pairWrite, paired := fcUsablePair()
+	var pairItem, pairOther fcOp
+	hasItem, hasOther := false, false
+	if paired {
+		pairItem, hasItem = fcUsableItem(pairRead.accessor)
+		for _, o := range ops {
+			if o.accessor != pairRead.accessor {
+				pairOther, hasOther = o, true
+				break
+			}
+		}
+	}
+
+	actionOp, actionName, hasAction := fcUsableAction()
+	altOp, altAccept, hasAlt := fcUsableAlt()
 
 	// With every operation needing an argument there is nothing to drive:
 	// skip and say so, as the clean test does, rather than fail.
@@ -458,15 +1555,25 @@ func TestFeatureCorpus(t *testing.T) {
 			}
 
 			// Only run what this SDK actually has, the same rule the rest of
-			// the feature tests use. Probed by ACTIVATING it: the feature
-			// defaults to inactive, so an idle client never constructs it and
-			// its absence from Features says nothing about the SDK.
-			probe := fcClient(map[string]any{
-				"feature": []any{map[string]any{"name": name, "active": true}},
-			})
-			if fcRecord(probe, name) == nil {
+			// the feature tests use.
+			if !fhHasFeature(name) {
 				t.Logf("feature.%s: inert (this SDK does not generate the feature)", name)
 				t.Skipf("this SDK was generated without the %s feature", name)
+			}
+
+			if "binary" == name {
+				fcRunBinary(t, cases)
+				return
+			}
+
+			acts, acting := fcActsOn(name), ops
+			if acts != nil {
+				acting = fcUsableOps(2, acts)
+			}
+			if len(acting) == 0 {
+				t.Logf("feature.%s: inert (this SDK has no usable operation the feature acts on: %s)",
+					name, strings.Join(acts, ", "))
+				t.Skipf("this SDK has no usable operation the %s feature acts on", name)
 			}
 
 			ran := 0
@@ -477,9 +1584,29 @@ func TestFeatureCorpus(t *testing.T) {
 				}
 
 				need := fcTokensUsed(kase)
-				if need > len(ops) {
+				if need > len(acting) {
 					t.Logf("skip %q: needs %d operations, this SDK offers %d",
-						kase["name"], need, len(ops))
+						kase["name"], need, len(acting))
+					continue
+				}
+
+				encoded, _ := json.Marshal(kase)
+				wantsPair := strings.Contains(string(encoded), "#READ") || strings.Contains(string(encoded), "#WRITE") ||
+					strings.Contains(string(encoded), "#ITEM") || strings.Contains(string(encoded), "#OTHER")
+				if wantsPair && !paired {
+					t.Logf("skip %q: needs a read and a write of one entity, this SDK offers none",
+						kase["name"])
+					continue
+				}
+
+				signing := fcSigningScheme(fcClient(map[string]any{}), kase["format"])
+				lacking := fcLacking(string(encoded), map[string]bool{
+					"#ITEM": hasItem, "#OTHER": hasOther,
+					"#ACTION": hasAction, "#ACTNAME": hasAction, "#ALT": hasAlt, "#ACCEPT": hasAlt,
+					"#HMAC": "" != signing,
+				})
+				if lacking != "" {
+					t.Logf("skip %q: needs %s, which this SDK cannot drive", kase["name"], lacking)
 					continue
 				}
 
@@ -491,77 +1618,214 @@ func TestFeatureCorpus(t *testing.T) {
 
 				tokens := map[string]string{}
 				for i := 0; i < need; i++ {
-					tokens[fmt.Sprintf("#OP%d", i+1)] = ops[i].key
+					tokens[fmt.Sprintf("#OP%d", i+1)] = acting[i].key
 				}
-				resolved, _ := fcResolve(kase, tokens).(map[string]any)
+				if wantsPair {
+					tokens["#READ"] = pairRead.key
+					tokens["#WRITE"] = pairWrite.key
+					if hasItem {
+						tokens["#ITEM"] = pairItem.key
+					}
+					if hasOther {
+						tokens["#OTHER"] = pairOther.key
+					}
+				}
+				if hasAction {
+					tokens["#ACTION"] = actionOp.key
+					tokens["#ACTNAME"] = actionName
+				}
+				if hasAlt {
+					tokens["#ALT"] = altOp.key
+					tokens["#ACCEPT"] = altAccept
+				}
+				if "" != signing {
+					tokens["#HMAC"] = signing
+				}
+				resolved, _ := fcResolve(fcTranslated(kase), tokens).(map[string]any)
 
 				byKey := map[string]fcOp{}
-				for _, o := range ops {
+				for _, o := range append(append([]fcOp{}, ops...), acting...) {
 					byKey[o.key] = o
 				}
-
-				client := fcClient(resolved)
-				label, _ := resolved["name"].(string)
-
-				steps, _ := resolved["op"].([]any)
-				for _, rawstep := range steps {
-					step, _ := rawstep.(map[string]any)
-					if step == nil {
-						continue
-					}
-					opkey, _ := step["op"].(string)
-					op, ok := byKey[opkey]
-					if !ok {
-						t.Errorf("%s: no operation %s", label, opkey)
-						continue
-					}
-					ctrl := map[string]any{}
-					if c, ok := step["ctrl"].(map[string]any); ok {
-						ctrl = c
-					}
-
-					err := fcInvoke(client, op, ctrl)
-					wanterr, haserr := step["err"]
-
-					if !haserr {
-						if err != nil {
-							t.Errorf("%s: %s failed unexpectedly: %v", label, opkey, err)
-						}
-						continue
-					}
-					if err == nil {
-						t.Errorf("%s: %s was expected to fail, and did not", label, opkey)
-						continue
-					}
-					if code, ok := wanterr.(string); ok {
-						// The CODE, not the message. The message is prefixed
-						// and humanised by makeError, so matching its text
-						// would pass on any error that happened to mention
-						// the word.
-						got := ""
-						var sdkerr *sdk.ElementdemoError
-						if errors.As(err, &sdkerr) {
-							got = sdkerr.Code
-						}
-						if got != code {
-							t.Errorf("%s: wrong error code: got %q (%v), want %q",
-								label, got, err, code)
-						}
+				if paired {
+					byKey[pairRead.key] = pairRead
+					byKey[pairWrite.key] = pairWrite
+					if hasItem {
+						byKey[pairItem.key] = pairItem
 					}
 				}
+				if hasAction {
+					byKey[actionOp.key] = actionOp
+				}
+				if hasAlt {
+					byKey[altOp.key] = altOp
+				}
 
-				fcSubset(t, fcRecord(client, name), resolved["out"], label+": _"+name)
+				fcRunCase(t, resolved, byKey, name)
 				ran++
 			}
 
 			if ran == 0 {
+				// A section whose every case composes a feature this SDK does
+				// not generate is inert, as one naming such a feature is.
+				if absent := fcAbsent(cases, have); absent != nil {
+					t.Logf("feature.%s: inert (every case needs a feature this SDK does not generate: %s)",
+						name, strings.Join(absent, ", "))
+					t.Skipf("every %s case needs a feature this SDK was generated without", name)
+				}
 				t.Fatalf("every feature.%s case was skipped", name)
 			}
 			// Say how many ran. A partial run is legitimate (an SDK with one
 			// operation skips the cases needing two) but it should be visible
 			// rather than inferred from a green tick.
 			t.Logf("feature.%s: ran %d of %d case(s) against %d operation(s)",
-				name, ran, len(cases), len(ops))
+				name, ran, len(cases), len(acting))
+		})
+	}
+}
+
+// #WAS and #NOW: a former path of one option alone, and the path that option
+// is set at now; #RETIRED: an option that is retired; #REQUIRED: one that is
+// required. Each is one a case's options can hold: none is in the feature or
+// utility map, which its client is given whole.
+func fcOptionTokens() map[string]string {
+	whole := []string{pathOf("feature"), pathOf("utility")}
+	held := func(path string) bool {
+		for _, at := range whole {
+			if path == at || strings.HasPrefix(path, at+".") {
+				return false
+			}
+		}
+		return true
+	}
+	ids := []string{}
+	for id := range core.OPTION {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	sole := func(path string) bool {
+		if !held(path) {
+			return false
+		}
+		listing := 0
+		for _, id := range ids {
+			if entry := core.OPTION[id]; entry.Active {
+				for _, was := range entry.Was {
+					if path == was {
+						listing++
+					}
+				}
+			}
+		}
+		return 1 == listing
+	}
+	tokens := map[string]string{}
+	for _, id := range ids {
+		entry := core.OPTION[id]
+		if _, has := tokens["#WAS"]; !has && entry.Active && held(entry.Path) {
+			for _, was := range entry.Was {
+				if sole(was) {
+					tokens["#WAS"] = was
+					tokens["#NOW"] = entry.Path
+					break
+				}
+			}
+		}
+		if _, has := tokens["#RETIRED"]; !has && nil != entry.Retired && held(entry.Path) {
+			tokens["#RETIRED"] = entry.Path
+		}
+		if _, has := tokens["#REQUIRED"]; !has && entry.Active && entry.Required && held(entry.Path) {
+			tokens["#REQUIRED"] = entry.Path
+		}
+	}
+	return tokens
+}
+
+// A case needing an option this SDK does not have (#WAS, #RETIRED,
+// #REQUIRED) skips by name, and a section whose every case does is inert.
+func fcOptionSections(t *testing.T, spec map[string]any) {
+	optionSection := getSpec(spec, "option")
+	if optionSection == nil {
+		t.Skip("this project's test.json has no `option` section - recompile the corpus to run its cases")
+	}
+
+	ops := fcUsableOps(2, nil)
+	byKey := map[string]fcOp{}
+	for _, o := range ops {
+		byKey[o.key] = o
+	}
+	have := map[string]bool{}
+
+	for _, name := range fcKeys(optionSection) {
+		name := name
+		t.Run(name, func(t *testing.T) {
+			section, _ := optionSection[name].(map[string]any)
+			basic, _ := section["basic"].(map[string]any)
+			cases, _ := basic["set"].([]any)
+			if len(cases) == 0 {
+				t.Fatalf("corpus section option.%s ran ZERO cases", name)
+			}
+
+			options := fcOptionTokens()
+			ran := 0
+			lacking := map[string]bool{}
+			nlacking := 0
+			for _, raw := range cases {
+				kase, _ := raw.(map[string]any)
+				if kase == nil {
+					continue
+				}
+				encoded, _ := json.Marshal(kase)
+				absent := ""
+				for _, tok := range []string{"#WAS", "#NOW", "#RETIRED", "#REQUIRED"} {
+					if _, has := options[tok]; !has && regexp.MustCompile(tok+`\b`).Match(encoded) {
+						absent = tok
+						break
+					}
+				}
+				if "" != absent {
+					t.Logf("skip %q: needs %s, which this SDK does not have", kase["name"], absent)
+					lacking[absent] = true
+					nlacking++
+					continue
+				}
+				need := fcTokensUsed(kase)
+				if need > len(ops) {
+					t.Logf("skip %q: needs %d operations, this SDK offers %d", kase["name"], need, len(ops))
+					continue
+				}
+				if missing := fcMissingFeature(kase, have); missing != "" {
+					t.Logf("skip %q: needs the %s feature, which this SDK does not generate",
+						kase["name"], missing)
+					continue
+				}
+
+				tokens := map[string]string{}
+				for tok, val := range options {
+					tokens[tok] = val
+				}
+				for i := 0; i < need; i++ {
+					tokens[fmt.Sprintf("#OP%d", i+1)] = ops[i].key
+				}
+				resolved, _ := fcResolve(fcTranslated(kase), tokens).(map[string]any)
+				fcRunCase(t, resolved, byKey, "")
+				ran++
+			}
+
+			if 0 == ran && nlacking == len(cases) {
+				toks := []string{}
+				for tok := range lacking {
+					toks = append(toks, tok)
+				}
+				sort.Strings(toks)
+				t.Logf("option.%s: inert (every case needs an option this SDK does not have: %s)",
+					name, strings.Join(toks, ", "))
+				t.Skipf("every option.%s case needs an option this SDK does not have", name)
+			}
+			t.Logf("option.%s: ran %d of %d case(s)", name, ran, len(cases))
+			if 0 == ran {
+				t.Fatalf("every option.%s case was skipped", name)
+			}
 		})
 	}
 }

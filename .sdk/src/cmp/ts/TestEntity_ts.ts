@@ -1,6 +1,7 @@
 import { boundedFacts, pointFacts } from '@voxgig/sdkgen'
 import { buildIdNames } from '@voxgig/sdkgen'
-import { flowSteps, opReachable, invalidRequest } from '@voxgig/sdkgen'
+import { flowSteps, opReachable, invalidRequest, fileContentDigest, routeParams, routeDirectPath } from '@voxgig/sdkgen'
+import { flowOwnIdParams, flowRemoveChecked } from '@voxgig/sdkgen'
 
 import * as Path from 'node:path'
 
@@ -34,8 +35,6 @@ import {
   each,
   isAuthActive,
   entityDataIdField, entityRecordIdField,
-  jsKey,
-  jsProp,
   hasLiveScenarios,
   liveStrict,
   liveStrictNote,
@@ -52,8 +51,11 @@ import type { LiveGate } from '@voxgig/sdkgen'
 
 
 import {
-  projectPath
+  parsedJson,
+  projectPath,
 } from './utility_ts'
+
+import { LANG, jsKey, jsProp } from './Language_ts'
 
 
 // The steps a live run leaves out, for the live harness: a GET-only run's
@@ -96,18 +98,17 @@ const TestEntity = cmp(function TestEntity(props: any) {
     : ''
   const apikeyLiveField = authActive
     ? `
-        apikey: env.${ENVVAR.apikey},${authBasic ? `
-        secret: env.${ENVVAR.secret},` : ''}`
+        ...credential(env.${ENVVAR.apikey}${authBasic ? `, env.${ENVVAR.secret}` : ''}),`
     : ''
 
   const svars = fact(model.main[KIT], 'server')
   const serverEnvEntry = svars
-    .map((v: any) => `\n    '${ENVVAR.server[v.name]}': ${templateSafe('ts', JSON.stringify(v.dflt))},`).join('')
+    .map((v: any) => `\n    '${ENVVAR.server[v.name]}': ${templateSafe(LANG, JSON.stringify(v.dflt))},`).join('')
   const serverLiveField = 0 === svars.length ? '' : `
-        server: {${svars
+        server: { variable: {${svars
       .map((v: any) => `
           ${jsKey(v.name)}: ${jsProp('env', ENVVAR.server[v.name])},`).join('')}
-        },`
+        } },`
 
   const ff = projectPath('src/cmp/ts/fragment/')
 
@@ -127,13 +128,29 @@ const TestEntity = cmp(function TestEntity(props: any) {
       }, () => {
 
         const basicflow = getModelPath(model, `main.${KIT}.flow.Basic${nom(entity, 'Name')}Flow`)
+        const fileflow = getModelPath(model, `main.${KIT}.flow.File${nom(entity, 'Name')}Flow`, { required: false })
 
         const dobasic = basicflow && true === basicflow.active
+        const dofile = fileflow && true === fileflow.active && 'file' === fileflow.kind &&
+          (null == (entity as any).session || false === (entity as any).session.active)
         const liveFacts = Object.fromEntries(Object.values(entity.op || {}).flatMap((op: any) =>
           (op.points || []).map((point: any) => [point.m + ' ' + point.o, boundedFacts(pointFacts(ctx$, point))])))
 
-        if (!dobasic) {
+        if (!dobasic && !dofile) {
           return;
+        }
+
+        if (dofile) {
+          Slot({ name: 'file' }, () => {
+            Content(fileFlowTest(model, entity, fileflow, ENVVAR))
+          })
+        }
+
+        if (!dobasic) {
+          Slot({ name: 'basicSetup' }, () => Content(basicSetupSource(ctx$, model, target, entity,
+            fileflow, ENVVAR, PROJENVNAME, apikeyEnvEntry, apikeyLiveField, serverEnvEntry,
+            serverLiveField, 2)))
+          return
         }
 
         Slot({ name: 'failure' }, () => {
@@ -141,98 +158,14 @@ const TestEntity = cmp(function TestEntity(props: any) {
             Content(failureTests(model, entity))
           }
           Content(validateTest(model, entity))
+          Content(routeTest(model, entity))
         })
 
         const indent = 2
 
-        const idlist = buildIdNames(entity, basicflow)
-
-        Slot({ name: 'basicSetup' }, () => {
-          Content(`
-${liveStrictNote(liveStrict(model, target.name), '//')}
-const LIVE_STRICT = ${liveStrict(model, target.name)}
-
-function basicSetup(extra?: any) {
-  // TODO: fix test def options
-  const options: any = {} // ${jsonify(basicflow.test, { offset: indent - 2 })}
-
-  // TODO: needs test utility to resolve path
-  const entityDataFile =
-    Path.resolve(__dirname, 
-      '../../../${ctx$.stdrep.SDKREL}/.sdk/test/entity/${entity.name}/${nom(entity, 'Name')}TestData.json')
-
-  // TODO: file ready util needed?
-  const entityDataSource = Fs.readFileSync(entityDataFile).toString('utf8')
-
-  // TODO: need a xlang JSON parse utility in voxgig/struct with better error msgs
-  const entityData = JSON.parse(entityDataSource)
-${fixtureIdentity(entity)}
-  options.entity = entityData.existing
-
-  let client = ${model.Name}SDK.test(options, extra)
-  const struct = client.utility().struct
-  const merge = struct.merge
-  const transform = struct.transform
-
-  let idmap = transform(
-    ['${join(idlist, '\',\'')}'],
-    {
-      '\`$PACK\`': ['', {
-        '\`$KEY\`': '\`$COPY\`',
-        '\`$VAL\`': ['\`$FORMAT\`', 'upper', '\`$COPY\`']
-      }]
-    })
-
-  const env = envOverride({
-    '${ENVVAR.entid[entity.name]}': idmap,
-    '${ENVVAR.live}': 'FALSE',
-    '${PROJENVNAME}_TEST_EXPLAIN': 'FALSE',${apikeyEnvEntry}${serverEnvEntry}
-  })
-
-  idmap = env['${ENVVAR.entid[entity.name]}']
-
-  const live = 'TRUE' === env.${ENVVAR.live}
-
-  const transport = createLiveTransport()
-  if (live) {
-    const rawIds = process.env['${ENVVAR.entid[entity.name]}']
-    idmap = rawIds && rawIds.trim() ? JSON.parse(rawIds) : {}
-    if (!idmap || Array.isArray(idmap) || typeof idmap !== 'object') {
-      throw new Error('Live ENTID must be a JSON object')
-    }
-    client = new ${model.Name}SDK(merge([
-      // FIRST, so the generated fields below win: sdk-test-control.json's
-      // test.client.options adds to the live client, it does not redirect it.
-      liveClientOptions(),
-      {${apikeyLiveField}${serverLiveField}
-      },
-      // 'extra || {}', not a bare 'extra': struct.merge returns UNDEFINED when the
-      // last entry is undefined, and basicSetup is normally called with no
-      // argument at all - so a bare 'extra' silently discarded the apikey
-      // and server values above and handed the SDK undefined. Harmless
-      // while there was nothing in that object; not harmless now.
-      extra || {},
-      { system: { fetch: transport.fetch } }
-    ]))
-  }
-
-  const setup = {
-    idmap,
-    env,
-    options,
-    client,
-    struct,
-    data: entityData,
-    explain: 'TRUE' === env.${PROJENVNAME}_TEST_EXPLAIN,
-    live,
-    transport,
-    now: Date.now(),
-  }
-
-  return setup
-}
-  `)
-        })
+        Slot({ name: 'basicSetup' }, () => Content(basicSetupSource(ctx$, model, target, entity,
+          basicflow, ENVVAR, PROJENVNAME, apikeyEnvEntry, apikeyLiveField, serverEnvEntry,
+          serverLiveField, indent, dofile ? fileflow : undefined)))
 
 
         Slot({ name: 'basic' }, () => {
@@ -259,7 +192,7 @@ ${fixtureIdentity(entity)}
     ${hasLiveScenarios(model) ? `if (live) { t.skip('Covered by live operation scenarios'); return }` : ''}
     const setup = basicSetup()
     if (setup.live) {
-      return runLiveEntity(setup, ${templateSafe('ts', JSON.stringify(liveEntity(ctx$, entity)))}, ${templateSafe('ts', JSON.stringify(liveFlowRoutes(entity, basicflow)))}, '${nom(entity, 'Name')}', ${templateSafe('ts', JSON.stringify(liveFacts))}, { strict: LIVE_STRICT, t }${excludedArg(entity, basicflow)})
+      return runLiveEntity(setup, ${parsedJson(liveEntity(ctx$, entity))}, ${parsedJson(liveFlowRoutes(entity, basicflow))}, '${nom(entity, 'Name')}', ${parsedJson(liveFacts)}, { strict: LIVE_STRICT, t }${excludedArg(entity, basicflow)})
     }
     const client = setup.client
     const struct = setup.struct
@@ -301,6 +234,236 @@ ${fixtureIdentity(entity)}
     })
   })
 })
+
+
+// The entity's file flow: each step moves content the model describes by
+// size and seed, through the slot's handle, a binary field, or the raw body,
+// and a read compares with what the flow wrote. Steps switched off are left
+// out, as in a basic flow.
+function fileFlowTest(model: any, entity: any, flow: any, ENVVAR: any): string {
+  const Name = nom(entity, 'Name')
+  const steps: any[] = (flowSteps(flow) as any[]).filter((step: any) => false !== step.a)
+  const writes = steps.some((step: any) => 'create' === step.o ||
+    (step.f || []).some((file: any) => 'put' === file.dir))
+  const ops = [...new Set(steps.map((step: any) => step.o))]
+  const created = steps.some((step: any) => 'create' === step.o)
+  const recid = (rec: string) => null == entity.id ? rec + '.id' : rid(entity, rec)
+  const content = (file: any) =>
+    `fileContent('${file.content}', ${Number(file.size)}, ${Number(file.seed)})`
+  const source = (file: any) => 'bytes' === file.content ?
+    `client.binary.bytes(${content(file)} as Uint8Array)` : `${content(file)} as string`
+  const select = (file: any) => '' === (file.action ?? '') ? '' :
+    ` $action: ${JSON.stringify(file.action)},`
+  const handle = (file: any) => '' === (file.action ?? '') ? 'binary()' :
+    `binary(${JSON.stringify(file.action)})`
+
+  const lines: string[] = []
+  for (const step of steps) {
+    const files: any[] = step.f || []
+    const match = '{ ' + Object.entries(step.m || {})
+      .filter(([k]) => !k.endsWith('$'))
+      .map(([k, v]) => `${jsKey(k)}: ` + ('id' === k && created ? recid('record') :
+        `setup.idmap[${JSON.stringify(v)}] ?? setup.idmap[${JSON.stringify(k)}]`))
+      .join(', ') + ' }'
+
+    lines.push(`
+    // ${step.o.toUpperCase()}${0 < files.length ? ': ' + files.map((f) =>
+      f.via + ' ' + (f.field ?? (f.action || '(own)')) + ' ' + f.dir).join(', ') : ''}`)
+
+    if ('create' === step.o) {
+      lines.push(`    const create${step.i?.suffix ?? ''}: any = { ...setup.data.new.${entity.name}[${JSON.stringify(step.i?.ref ?? entity.name + '_ref01')}] }`)
+      for (const [k, v] of Object.entries(step.m || {})) {
+        if (!k.endsWith('$')) lines.push(`    create${step.i?.suffix ?? ''}[${JSON.stringify(k)}] = setup.idmap[${JSON.stringify(v)}]`)
+      }
+      for (const file of files) {
+        const key = 'field' === file.via ? file.field : '$body'
+        lines.push(`    create${step.i?.suffix ?? ''}[${JSON.stringify(key)}] = ${source(file)}`)
+        if ('' !== (file.action ?? '')) lines.push(`    create${step.i?.suffix ?? ''}.$action = ${JSON.stringify(file.action)}`)
+      }
+      lines.push(`    record = (await client.${Name}().create(create${step.i?.suffix ?? ''})).data()
+    assert(null != ${recid('record')})
+    moved += ${files.length}`)
+      continue
+    }
+
+    if ('remove' === step.o) {
+      lines.push(`    await at(${match}).remove(${match})`)
+      continue
+    }
+
+    for (const file of files) {
+      if ('put' === file.dir && 'slot' === file.via) {
+        lines.push(`    await at(${match}).${handle(file)}.put(${source(file)})`)
+      }
+      else if ('put' === file.dir && 'text' === file.content) {
+        lines.push(`    if (setup.live) {
+      await at(${match}).${step.o}({ ...${match},${select(file)} $body: ${source(file)} })
+    }`)
+      }
+      else if ('put' === file.dir) {
+        const key = 'field' === file.via ? JSON.stringify(file.field) : '$body'
+        lines.push(`    await at(${match}).${step.o}({ ...${match},${select(file)} ${key}: ${source(file)} })`)
+      }
+      else if ('slot' === file.via) {
+        if (null == file.size) {
+          lines.push(`    if (!setup.live) seed(${match}, ${JSON.stringify(file.action ?? '')})`)
+        }
+        lines.push(`    const got${step.i?.suffix ?? ''} = await at(${match}).${handle(file)}.bytes()`)
+        lines.push(null == file.size ? `    assert(0 < got${step.i?.suffix ?? ''}.length)` :
+          `    assert.deepStrictEqual(Buffer.from(got${step.i?.suffix ?? ''}), Buffer.from(${content(file)} as Uint8Array))
+    assert.strictEqual(sha256(got${step.i?.suffix ?? ''}), ${JSON.stringify(fileContentDigest(file.content, file.size, file.seed))})`)
+      }
+      else {
+        const got = 'got' + (step.i?.suffix ?? '')
+        lines.push(`    if (setup.live) {
+      const ${got} = (await at(${match}).load({ ...${match},${select(file)} })).data().$body
+      ${null == file.size ? `assert('string' === typeof ${got} && 0 < ${got}.length)` :
+          `assert.strictEqual(${got}, ${content(file)})
+      assert.strictEqual(sha256(Buffer.from(String(${got}), 'latin1')), ${JSON.stringify(fileContentDigest(file.content, file.size, file.seed))})`}
+    }`)
+      }
+      // The mock keeps no text body: a text step runs live only.
+      lines.push('text' === file.content ? '    if (setup.live) moved++\n    else offline++' : '    moved++')
+    }
+  }
+
+  return `
+  test('file', async (t) => {
+    const live = 'TRUE' === process.env.${ENVVAR.live}
+    for (const op of ${JSON.stringify(ops)}) {
+      if (!live && maybeSkipControl(t, 'entityOp', '${entity.name}.' + op, live)) return
+    }
+${writes ? `    if (live && 'TRUE' === process.env.${LIVE_GETONLY_ENV}) {
+      t.skip('GET-only live run: the ${flow.name} flow writes')
+      return
+    }
+` : ''}${hasLiveScenarios(model) ? `    if (live) { t.skip('Covered by live operation scenarios'); return }
+` : ''}    const setup = basicSetup()
+    const client: any = setup.client
+    let record: any = {}
+    let moved = 0
+    let offline = 0
+
+    // Each step addresses its record afresh: a read of text replaces an entity's data.
+    const at = (match: any) => {
+      const ent = client.${Name}()
+      ent.data({ ...record, ...match })
+      ent.match(match)
+      return ent
+    }
+
+    // The model's digest of what a read must return, independent of fileContent.
+    const sha256 = (data: any) => createHash('sha256').update(data).digest('hex')
+
+    // Offline, a read of content the flow did not write reads what the mock is
+    // seeded with, under the record it names, or with no id the first by key.
+    const seed = (match: any, slot: string) => client._features
+      .find((f: any) => 'test' === f.name)?._seedSlots({
+        ${JSON.stringify(entity.name)}: {
+          [match.id ?? Object.keys(setup.data.existing.${entity.name} ?? {}).sort()[0]]:
+            { ['' === slot ? '$body' : slot]: fileContent('bytes', 64, 0) },
+        },
+      })
+${lines.join('\n')}
+
+    console.log('file: ${flow.name} moved ' + moved + ' transfer(s), ' + offline + ' left to a live run')
+  })
+`
+}
+
+
+// The setup every flow test of the entity shares: the test client over the
+// fixture's records, or the live client when the live switch is on.
+function basicSetupSource(ctx$: any, model: any, target: any, entity: any, basicflow: any,
+  ENVVAR: any, PROJENVNAME: string, apikeyEnvEntry: string, apikeyLiveField: string,
+  serverEnvEntry: string, serverLiveField: string, indent: number, fileflow?: any): string {
+  const idlist = [...new Set([...buildIdNames(entity, basicflow),
+    ...(null == fileflow ? [] : buildIdNames(entity, fileflow))])]
+  return `
+${liveStrictNote(liveStrict(model, target.name), '//')}
+const LIVE_STRICT = ${liveStrict(model, target.name)}
+
+function basicSetup(extra?: any) {
+  // TODO: fix test def options
+  const options: any = {} // ${jsonify(basicflow.test, { offset: indent - 2 })}
+
+  // TODO: needs test utility to resolve path
+  const entityDataFile =
+    Path.resolve(__dirname, 
+      '../../../${ctx$.stdrep.SDKREL}/.sdk/test/entity/${entity.name}/${nom(entity, 'Name')}TestData.json')
+
+  // TODO: file ready util needed?
+  const entityDataSource = Fs.readFileSync(entityDataFile).toString('utf8')
+
+  // TODO: need a xlang JSON parse utility in voxgig/struct with better error msgs
+  const entityData = JSON.parse(entityDataSource)
+${fixtureIdentity(entity)}
+  options.entity = entityData.existing
+
+  let client = ${model.Name}SDK.test(options, atPath(extra))
+  const struct = client.utility().struct
+  const merge = struct.merge
+  const transform = struct.transform
+
+  let idmap = transform(
+    ['${join(idlist, '\',\'')}'],
+    {
+      '\`$PACK\`': ['', {
+        '\`$KEY\`': '\`$COPY\`',
+        '\`$VAL\`': ['\`$FORMAT\`', 'upper', '\`$COPY\`']
+      }]
+    })
+
+  const env = envOverride({
+    '${ENVVAR.entid[entity.name]}': idmap,
+    '${ENVVAR.live}': 'FALSE',
+    '${PROJENVNAME}_TEST_EXPLAIN': 'FALSE',${apikeyEnvEntry}${serverEnvEntry}
+  })
+
+  idmap = env['${ENVVAR.entid[entity.name]}']
+
+  const live = 'TRUE' === env.${ENVVAR.live}
+
+  const transport = createLiveTransport()
+  if (live) {
+    const rawIds = process.env['${ENVVAR.entid[entity.name]}']
+    idmap = rawIds && rawIds.trim() ? JSON.parse(rawIds) : {}
+    if (!idmap || Array.isArray(idmap) || typeof idmap !== 'object') {
+      throw new Error('Live ENTID must be a JSON object')
+    }
+    client = new ${model.Name}SDK(atPath(merge([
+      // FIRST, so the generated fields below win: sdk-test-control.json's
+      // test.client.options adds to the live client, it does not redirect it.
+      liveClientOptions(),
+      {${apikeyLiveField}${serverLiveField}
+      },
+      // 'extra || {}', not a bare 'extra': struct.merge returns UNDEFINED when the
+      // last entry is undefined, and basicSetup is normally called with no
+      // argument at all - so a bare 'extra' silently discarded the apikey
+      // and server values above and handed the SDK undefined. Harmless
+      // while there was nothing in that object; not harmless now.
+      extra || {},
+      { system: { fetch: transport.fetch } }
+    ])))
+  }
+
+  const setup = {
+    idmap,
+    env,
+    options,
+    client,
+    struct,
+    data: entityData,
+    explain: 'TRUE' === env.${PROJENVNAME}_TEST_EXPLAIN,
+    live,
+    transport,
+    now: Date.now(),
+  }
+
+  return setup
+}
+  `
+}
 
 
 const generateCreate: OpGen = (ctx, step, index) => {
@@ -592,9 +755,22 @@ const generateRemove: OpGen = (ctx, step, index) => {
   // result depends on hash-sort order and flakes (see cheapshark).
   Content(`    const ${matchvar}: any = { id: ${rid(entity, srcdatavar)} }
 `)
-  parentMatch(step, matchvar)
+  parentMatch(step, matchvar, entity, srcdatavar)
+  const checked = flowRemoveChecked(entity, step)
+  if (checked) {
+    Content(`    if (!setup.live) {
+      assert.strictEqual(${rid(entity, `((await ${entvar}.load(${matchvar})).data() as any)`)}, ${rid(entity, srcdatavar)})
+    }
+`)
+  }
   Content(`    await ${entvar}.remove(${matchvar})
   `)
+  if (checked) {
+    Content(`  if (!setup.live) {
+      await assert.rejects(${entvar}.load(${matchvar}), (err: any) => true === err.notFound)
+    }
+  `)
+  }
 }
 
 
@@ -623,10 +799,16 @@ function fixtureIdentity(entity: any): string {
 
 
 // A child's route names its parents, and an entity no earlier step has
-// filled knows none of them, so the call itself gives each parent id.
-function parentMatch(step: any, matchvar: string) {
+// filled knows none of them, so the call itself gives each parent id. The
+// entity's own id under the route's name for it comes from the record.
+function parentMatch(step: any, matchvar: string, entity?: any, srcdatavar?: string) {
+  const own = null == srcdatavar ? [] : flowOwnIdParams(entity, step)
   each(step.m, (mi: any) => {
-    if ('id' !== mi.key$ && !mi.key$.endsWith('$')) {
+    if (own.includes(mi.key$)) {
+      Content(`    ${matchvar}['${mi.key$}'] = ${srcdatavar}['${mi.key$}'] ?? ${rid(entity, srcdatavar!)}
+`)
+    }
+    else if ('id' !== mi.key$ && !mi.key$.endsWith('$')) {
       Content(`    ${matchvar}['${mi.key$}'] = setup.idmap['${mi.key$}'] ?? setup.idmap['${mi.val$}']
 `)
     }
@@ -640,7 +822,7 @@ function parentMatch(step: any, matchvar: string) {
 function loadMatch(entity: any, step: any, matchvar: string, srcdatavar: string) {
   const route = flowLoadRoute(entity, step)
   if (null == route) {
-    return parentMatch(step, matchvar)
+    return parentMatch(step, matchvar, entity, null == entity.id ? undefined : srcdatavar)
   }
   if (route.offline) {
     parentMatch(step, matchvar)
@@ -700,7 +882,7 @@ function failureTests(model: Model, entity: ModelEntity): string {
       .stream('list', undefined, { ctrl: { throw: false } })) { }
 
     if (null != (config as any).feature?.rbac) {
-      const denied = ${SDK}.test(undefined, { feature: { rbac: { active: true, deny: true } } })
+      const denied = ${SDK}.test(undefined, atPath({ feature: { rbac: { active: true, deny: true } } }))
       await assert.rejects(async () => {
         for await (const _item of denied.${Entity}().stream('list')) { }
       }, (err: any) => 'rbac_denied' === err.code)
@@ -717,7 +899,7 @@ function failureTests(model: Model, entity: ModelEntity): string {
 
   test('unexpected', async () => {
     const hook = new FailHook()
-    const client = new ${SDK}({ feature: { test: { active: true } }, extend: [hook] })
+    const client = extendedClient({ feature: { test: { active: true } }, extend: [hook] })
     await assert.rejects(client.${Entity}().list(), /hook failed/)
     assert(0 < hook.unexpected)
 
@@ -742,9 +924,58 @@ function validateTest(model: Model, entity: ModelEntity): string {
       t.skip('feature not present in this SDK: validate')
       return
     }
-    const client = ${SDK}.test(undefined, { feature: { validate: { active: true } } })
-    await assert.rejects(client.${nom(entity, 'Name')}().${bad.op}(${templateSafe('ts', JSON.stringify(bad.args))} as any),
+    const client = ${SDK}.test(undefined, atPath({ feature: { validate: { active: true } } }))
+    await assert.rejects(client.${nom(entity, 'Name')}().${bad.op}(${templateSafe(LANG, JSON.stringify(bad.args))} as any),
       (err: any) => 'validate_failed' === err.code)
+  })
+`
+}
+
+
+// A create's path parameters are given on the entity, in the data, or by the
+// client's params option.
+function routeTest(model: Model, entity: ModelEntity): string {
+  const params = routeParams((entity.op as any)?.create)
+  if (0 === params.length) {
+    return ''
+  }
+  const args = '{ ' + params.map((p) => `${jsKey(p.name)}: ${JSON.stringify(p.value)}`).join(', ') + ' }'
+  const SDK = model.Name + 'SDK'
+  const E = nom(entity, 'Name')
+  return `
+  test('create-route', async () => {
+    const client = ${SDK}.test()
+    const given: any = ${args}
+    const dflt = ${SDK}.test(undefined, atPath({ params: given }))
+    for (const [ent, data] of [[client.${E}(given), {}], [client.${E}(), given], [dflt.${E}(), {}]] as any[]) {
+      const explain: any = {}
+      await ent.create({ ...data }, { explain })
+      for (const val of Object.values(given)) {
+        assert(String(explain.fetchdef?.url).includes(String(val)), String(explain.fetchdef?.url))
+      }
+    }
+  })
+${directRouteTest(model, entity)}`
+}
+
+
+// A direct() call of the create's route, written as the API names its
+// placeholders, takes them from the params option under the model's names.
+function directRouteTest(model: Model, entity: ModelEntity): string {
+  const path = routeDirectPath(model, (entity.op as any)?.create)
+  if ('' === path) {
+    return ''
+  }
+  const given = '{ ' + routeParams((entity.op as any)?.create)
+    .map((p) => `${jsKey(p.name)}: ${JSON.stringify(p.value)}`).join(', ') + ' }'
+  return `
+  test('direct-route', async () => {
+    const given = ${given}
+    const fetchdef: any = await ${model.Name}SDK.test(undefined, atPath({ params: given }))
+      .prepare({ path: ${JSON.stringify(path)}, method: 'GET' })
+    for (const val of Object.values(given)) {
+      assert(String(fetchdef?.url).includes(String(val)), String(fetchdef?.url ?? fetchdef))
+    }
   })
 `
 }

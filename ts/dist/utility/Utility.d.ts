@@ -65,6 +65,8 @@ declare class Utility {
     resultHeaders: typeof resultHeaders;
     transformRequest: typeof transformRequest;
     transformResponse: typeof transformResponse;
+    codec: Record<string, any>;
+    multipartBoundary: (ctx: any) => string;
     struct: StructUtility;
 }
 export { Utility };

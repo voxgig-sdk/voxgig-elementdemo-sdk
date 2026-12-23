@@ -1,12 +1,14 @@
 
-import { cmp, each, Content, isAuthActive, entityIdField, entityPrimaryOp, goModule, listMatchArg, matchExampleItems, litPair, litFor, fact, clientOptions, entityOps, entityPath, introOps } from '@voxgig/sdkgen'
+import { cmp, each, Content, isAuthActive, entityIdField, entityPrimaryOp, listMatchArg, matchExampleItems, litPair, litFor, fact, optionDocs, optionPath, serverVariableOption, entityOps, entityPath, introOps } from '@voxgig/sdkgen'
 
 import {
   KIT,
   getModelPath,
 } from '@voxgig/apidef'
 
-import { goVarName } from './utility_go'
+import { goOptionRef, goVarName } from './utility_go'
+
+import { LANG, goModule } from './Language_go'
 
 
 const ReadmeModel = cmp(function ReadmeModel(props: any) {
@@ -61,8 +63,8 @@ const ReadmeModel = cmp(function ReadmeModel(props: any) {
     : []
   const firstOpArg = firstIsMatchOp
     ? (0 < firstMatch.length ? `map[string]any{${firstMatch.map((it: any) =>
-      litPair('go', it.name, it.name === firstIdF ? '"example_id"' : litFor('go', it.type))).join(', ')}}` : 'nil')
-    : 'list' === firstPrimaryOp ? listMatchArg('go', firstWithOp)
+      litPair(LANG, it.name, it.name === firstIdF ? '"example_id"' : litFor(LANG, it.type))).join(', ')}}` : 'nil')
+    : 'list' === firstPrimaryOp ? listMatchArg(LANG, firstWithOp)
       : 'map[string]any{/* fields */}'
 
   const resultCallExample = firstPrimaryOp
@@ -79,13 +81,13 @@ slice):
 `
     : ''
 
-  const OPTION_KIND: Record<string, string> = { string: 'string', map: 'map[string]any', list: '[]any' }
-  const optionRows = clientOptions(model)
-    .map((o: any) => '| `"' + o.name + '"` | `' + OPTION_KIND[o.kind] + '` | ' + o.desc + ' |\n').join('')
+  const optionRows = optionDocs(model, [], target)
+    .map((o: any) => '| `' + o.name + '` | ' + o.typeCell + ' | ' + o.desc + ' |\n').join('')
   const required = fact(model.main[KIT], 'server').filter((v: any) => v.required)
     .map((v: any) => '`' + v.name + '`')
-  const refusal = 0 === required.length ? '' : `
-Construction refuses \`options["server"]\` without a value for ${required.join(' or ')}:
+  const server = optionPath(model, serverVariableOption(model))
+  const refusal = 0 === required.length || null == server ? '' : `
+Construction refuses \`${goOptionRef(server)}\` without a value for ${required.join(' or ')}:
 it returns a nil client and an error whose code is \`server_var_required\`
 and whose message names the variable.
 `
@@ -113,7 +115,7 @@ Creates a test-mode client with mock transport. Both arguments may be \`nil\`.
 
 | Method | Signature | Description |
 | --- | --- | --- |
-| \`OptionsMap\` | \`() map[string]any\` | Deep copy of current SDK options. |
+| \`Options\` | \`() map[string]any\` | Deep copy of current SDK options. |
 | \`GetUtility\` | \`() *Utility\` | Copy of the SDK utility object. |
 | \`Prepare\` | \`(fetchargs map[string]any) (map[string]any, error)\` | Build an HTTP request definition without sending. |
 | \`Direct\` | \`(fetchargs map[string]any) (map[string]any, error)\` | Build and send an HTTP request. |
@@ -147,7 +149,10 @@ itself — there is no wrapper${'' === resultShapeRows ? '.' : `:
 ${resultShapeRows}`}
 
 ${resultCallExample}Only \`Direct()\` returns a response envelope — a \`map[string]any\` with
-\`"ok"\`, \`"status"\`, \`"headers"\`, and \`"data"\` keys.
+\`"ok"\`, \`"status"\`, \`"headers"\`, \`"data"\`, and \`"text"\` keys. \`"text"\` is the
+response body as received, before parsing: empty when the response has no
+body, and absent when the body is bytes rather than text or the client is in
+test mode.
 
 `)
 

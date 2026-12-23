@@ -7,7 +7,7 @@ basic: set: [
     ctx: {
       opname: 'list'
       entity: { name: 'planet' }
-      options: { allow: { op: 'list' } }
+      options: { allow: { op: ['list'] } }
       config: { entity: { planet: { op: { list: { points: [
         { method: 'GET', path: ['api', 'planet'], select: {} }
       ] } } } } }
@@ -21,7 +21,7 @@ basic: set: [
     ctx: {
       opname: 'list'
       entity: { name: 'planet' }
-      options: { allow: { op: 'load' } }
+      options: { allow: { op: ['load'] } }
       config: { entity: { planet: { op: { list: { points: [
         { method: 'GET', path: ['api', 'planet'], select: {} }
       ] } } } } }
@@ -35,7 +35,7 @@ basic: set: [
     ctx: {
       opname: 'list'
       entity: { name: 'planet' }
-      options: { allow: { op: 'list' } }
+      options: { allow: { op: ['list'] } }
       config: { entity: { planet: { op: { list: { points: [] } } } } }
     }
     match: { out: { code: 'point_no_points' } }
@@ -45,7 +45,7 @@ basic: set: [
     ctx: {
       opname: 'list'
       entity: { name: 'planet' }
-      options: { allow: { op: 'list' } }
+      options: { allow: { op: ['list'] } }
       match: { id: 'p01' }
       config: { entity: { planet: { op: { list: { points: [
         { method: 'GET', path: ['byid'], select: { exist: ['id'] } }
@@ -59,7 +59,7 @@ basic: set: [
     ctx: {
       opname: 'list'
       entity: { name: 'planet' }
-      options: { allow: { op: 'list' } }
+      options: { allow: { op: ['list'] } }
       match: { name: 'earth' }
       config: { entity: { planet: { op: { list: { points: [
         { method: 'GET', path: ['byid'], select: { exist: ['id'] } }
@@ -75,7 +75,7 @@ basic: set: [
     ctx: {
       opname: 'list'
       entity: { name: 'planet' }
-      options: { allow: { op: 'list' } }
+      options: { allow: { op: ['list'] } }
       reqmatch: { '$action': 'stop' }
       config: { entity: { planet: { op: { list: { points: [
         { method: 'POST', path: ['start'], select: { '$action': 'start' } }
@@ -91,7 +91,7 @@ basic: set: [
     ctx: {
       opname: 'list'
       entity: { name: 'planet' }
-      options: { allow: { op: 'list' } }
+      options: { allow: { op: ['list'] } }
       reqmatch: { '$action': 'nope' }
       config: { entity: { planet: { op: { list: { points: [
         { method: 'POST', path: ['start'], select: { '$action': 'start' } }
@@ -107,7 +107,7 @@ basic: set: [
     ctx: {
       opname: 'list'
       entity: { name: 'planet' }
-      options: { allow: { op: 'list' } }
+      options: { allow: { op: ['list'] } }
       config: { entity: { planet: { op: { list: { points: [
         { method: 'DELETE', path: ['api', 'planet', 'all'], select: { '$action': 'purge' } }
       ] } } } } }
@@ -119,7 +119,7 @@ basic: set: [
     ctx: {
       opname: 'list'
       entity: { name: 'planet' }
-      options: { allow: { op: 'list' } }
+      options: { allow: { op: ['list'] } }
       reqmatch: { '$action': 'purge' }
       config: { entity: { planet: { op: { list: { points: [
         { method: 'DELETE', path: ['api', 'planet', 'all'], select: { '$action': 'purge' } }
@@ -133,13 +133,260 @@ basic: set: [
     ctx: {
       opname: 'list'
       entity: { name: 'planet' }
-      options: { allow: { op: 'list' } }
+      options: { allow: { op: ['list'] } }
       reqmatch: { '$action': 'nope' }
       config: { entity: { planet: { op: { list: { points: [
         { method: 'GET', path: ['api', 'planet'], select: {} }
       ] } } } } }
     }
     match: { out: { code: 'point_action_invalid' } }
+  }
+
+  # A select.exist key that is one of the point's path parameters is given
+  # wherever the parameter is filled from: the call, the entity's match or
+  # data, the point's alias, or the client's params option, under the
+  # parameter's name or the API's. Any other key is read from the call and
+  # the operation's own selector, as before.
+  {
+    name: 'a params default satisfies its route, under the model name'
+    ctx: {
+      opname: 'create'
+      entity: { name: 'payment' }
+      options: { allow: { op: ['create'] }, params: { course_id: 'c01' } }
+      data: {}
+      config: { entity: { payment: { op: { create: { points: [
+        { method: 'POST', parts: ['course', '{course_id}', 'pay'],
+          args: { params: [ { name: 'course_id', orig: 'courseId' } ] },
+          select: { exist: ['course_id'] } }
+        { method: 'POST', parts: ['pay'], select: {} }
+      ] } } } } }
+    }
+    out: { method: 'POST', parts: ['course', '{course_id}', 'pay'],
+      args: { params: [ { name: 'course_id', orig: 'courseId' } ] },
+      select: { exist: ['course_id'] } }
+  }
+
+  {
+    name: 'a params default satisfies its route, under the API name'
+    ctx: {
+      opname: 'create'
+      entity: { name: 'payment' }
+      options: { allow: { op: ['create'] }, params: { courseId: 'c01' } }
+      data: {}
+      config: { entity: { payment: { op: { create: { points: [
+        { method: 'POST', parts: ['course', '{course_id}', 'pay'],
+          args: { params: [ { name: 'course_id', orig: 'courseId' } ] },
+          select: { exist: ['course_id'] } }
+        { method: 'POST', parts: ['pay'], select: {} }
+      ] } } } } }
+    }
+    out: { method: 'POST', parts: ['course', '{course_id}', 'pay'],
+      args: { params: [ { name: 'course_id', orig: 'courseId' } ] },
+      select: { exist: ['course_id'] } }
+  }
+
+  {
+    name: 'the entity match satisfies a route on a create with empty data'
+    ctx: {
+      opname: 'create'
+      entity: { name: 'payment' }
+      options: { allow: { op: ['create'] } }
+      match: { course_id: 'c01' }
+      data: {}
+      config: { entity: { payment: { op: { create: { points: [
+        { method: 'POST', parts: ['course', '{course_id}', 'pay'],
+          args: { params: [ { name: 'course_id', orig: 'courseId' } ] },
+          select: { exist: ['course_id'] } }
+        { method: 'POST', parts: ['pay'], select: {} }
+      ] } } } } }
+    }
+    out: { method: 'POST', parts: ['course', '{course_id}', 'pay'],
+      args: { params: [ { name: 'course_id', orig: 'courseId' } ] },
+      select: { exist: ['course_id'] } }
+  }
+
+  {
+    name: 'nothing given takes the plain route'
+    ctx: {
+      opname: 'create'
+      entity: { name: 'payment' }
+      options: { allow: { op: ['create'] } }
+      data: {}
+      config: { entity: { payment: { op: { create: { points: [
+        { method: 'POST', parts: ['course', '{course_id}', 'pay'],
+          args: { params: [ { name: 'course_id', orig: 'courseId' } ] },
+          select: { exist: ['course_id'] } }
+        { method: 'POST', parts: ['pay'], select: {} }
+      ] } } } } }
+    }
+    out: { method: 'POST', parts: ['pay'], select: {} }
+  }
+
+  {
+    name: 'the entity data does not satisfy a key that is not a path parameter'
+    ctx: {
+      opname: 'list'
+      entity: { name: 'payment' }
+      options: { allow: { op: ['list'] } }
+      match: {}
+      data: { status: 'open' }
+      config: { entity: { payment: { op: { list: { points: [
+        { method: 'GET', parts: ['open'], select: { exist: ['status'] } }
+        { method: 'GET', parts: ['all'], select: {} }
+      ] } } } } }
+    }
+    out: { method: 'GET', parts: ['all'], select: {} }
+  }
+
+  {
+    name: 'the entity data satisfies a route on a list'
+    ctx: {
+      opname: 'list'
+      entity: { name: 'payment' }
+      options: { allow: { op: ['list'] } }
+      match: {}
+      data: { course_id: 'c01' }
+      config: { entity: { payment: { op: { list: { points: [
+        { method: 'GET', parts: ['course', '{course_id}', 'pay'],
+          args: { params: [ { name: 'course_id', orig: 'courseId' } ] },
+          select: { exist: ['course_id'] } }
+        { method: 'GET', parts: ['pay'], select: {} }
+      ] } } } } }
+    }
+    out: { method: 'GET', parts: ['course', '{course_id}', 'pay'],
+      args: { params: [ { name: 'course_id', orig: 'courseId' } ] },
+      select: { exist: ['course_id'] } }
+  }
+
+  # Of the routes a call satisfies, it takes the one whose path parameters
+  # its own argument names most; the first of equals. What the entity holds
+  # or the params option gives satisfies a route without drawing the call to it.
+  {
+    name: 'the route the call names wins over one every call satisfies'
+    ctx: {
+      opname: 'create'
+      entity: { name: 'payment' }
+      options: { allow: { op: ['create'] } }
+      reqdata: { course_id: 'c01' }
+      data: {}
+      config: { entity: { payment: { op: { create: { points: [
+        { method: 'POST', parts: ['pay'], select: {} }
+        { method: 'POST', parts: ['course', '{course_id}', 'pay'],
+          args: { params: [ { name: 'course_id', orig: 'courseId' } ] },
+          select: { exist: ['course_id'] } }
+      ] } } } } }
+    }
+    out: { method: 'POST', parts: ['course', '{course_id}', 'pay'],
+      args: { params: [ { name: 'course_id', orig: 'courseId' } ] },
+      select: { exist: ['course_id'] } }
+  }
+
+  {
+    name: 'a path parameter named under the point alias counts'
+    ctx: {
+      opname: 'create'
+      entity: { name: 'payment' }
+      options: { allow: { op: ['create'] } }
+      reqdata: { courseId: 'c01' }
+      data: {}
+      config: { entity: { payment: { op: { create: { points: [
+        { method: 'POST', parts: ['pay'], select: {} }
+        { method: 'POST', parts: ['course', '{course_id}', 'pay'],
+          alias: { course_id: 'courseId' },
+          args: { params: [ { name: 'course_id', orig: 'courseId' } ] },
+          select: { exist: ['course_id'] } }
+      ] } } } } }
+    }
+    out: { method: 'POST', parts: ['course', '{course_id}', 'pay'],
+      alias: { course_id: 'courseId' },
+      args: { params: [ { name: 'course_id', orig: 'courseId' } ] },
+      select: { exist: ['course_id'] } }
+  }
+
+  {
+    name: 'of routes named equally the first wins'
+    ctx: {
+      opname: 'create'
+      entity: { name: 'payment' }
+      options: { allow: { op: ['create'] } }
+      reqdata: { course_id: 'c01' }
+      data: {}
+      config: { entity: { payment: { op: { create: { points: [
+        { method: 'POST', parts: ['course', '{course_id}', 'pay'],
+          args: { params: [ { name: 'course_id', orig: 'courseId' } ] },
+          select: { exist: ['course_id'] } }
+        { method: 'POST', parts: ['course', '{course_id}', 'charge'],
+          args: { params: [ { name: 'course_id', orig: 'courseId' } ] },
+          select: { exist: ['course_id'] } }
+      ] } } } } }
+    }
+    out: { method: 'POST', parts: ['course', '{course_id}', 'pay'],
+      args: { params: [ { name: 'course_id', orig: 'courseId' } ] },
+      select: { exist: ['course_id'] } }
+  }
+
+  {
+    name: 'what the entity holds does not outrank what the call names'
+    ctx: {
+      opname: 'create'
+      entity: { name: 'payment' }
+      options: { allow: { op: ['create'] } }
+      match: { school_id: 's01' }
+      reqdata: { course_id: 'c01' }
+      data: {}
+      config: { entity: { payment: { op: { create: { points: [
+        { method: 'POST', parts: ['school', '{school_id}', 'pay'],
+          args: { params: [ { name: 'school_id', orig: 'schoolId' } ] },
+          select: { exist: ['school_id'] } }
+        { method: 'POST', parts: ['course', '{course_id}', 'pay'],
+          args: { params: [ { name: 'course_id', orig: 'courseId' } ] },
+          select: { exist: ['course_id'] } }
+      ] } } } } }
+    }
+    out: { method: 'POST', parts: ['course', '{course_id}', 'pay'],
+      args: { params: [ { name: 'course_id', orig: 'courseId' } ] },
+      select: { exist: ['course_id'] } }
+  }
+
+  # A call that can fill no route is refused rather than sent to one: with
+  # no action, when no route without an action has its path parameters
+  # given; with an action, when no route of that action has its required
+  # fields given.
+  {
+    name: 'a call that can fill no route is refused'
+    ctx: {
+      opname: 'list'
+      entity: { name: 'payment' }
+      options: { allow: { op: ['list'] } }
+      match: {}
+      config: { entity: { payment: { op: { list: { points: [
+        { method: 'GET', parts: ['course', '{course_id}', 'pay'],
+          args: { params: [ { name: 'course_id', orig: 'courseId' } ] },
+          select: { exist: ['course_id'] } }
+        { method: 'GET', parts: ['user', '{user_id}', 'pay'],
+          args: { params: [ { name: 'user_id', orig: 'userId' } ] },
+          select: { exist: ['user_id'] } }
+      ] } } } } }
+    }
+    match: { out: { code: 'point_no_match' } }
+  }
+
+  {
+    name: 'an action whose endpoint needs a field the call does not give is refused'
+    ctx: {
+      opname: 'list'
+      entity: { name: 'planet' }
+      options: { allow: { op: ['list'] } }
+      match: {}
+      reqmatch: { '$action': 'start' }
+      config: { entity: { planet: { op: { list: { points: [
+        { method: 'POST', parts: ['planet', '{id}', 'start'],
+          args: { params: [ { name: 'id' } ] },
+          select: { '$action': 'start', exist: ['id'] } }
+        { method: 'GET', parts: ['planet'], select: {} }
+      ] } } } } }
+    }
+    match: { out: { code: 'point_no_match' } }
   }
 
 ]

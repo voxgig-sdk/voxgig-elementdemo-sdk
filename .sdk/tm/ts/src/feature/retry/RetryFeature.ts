@@ -3,6 +3,8 @@ import type { Context, FeatureOptions } from '../../types'
 import type { ElementdemoSDK } from '../../ElementdemoSDK'
 
 import { BaseFeature } from '../base/BaseFeature'
+import { isStream } from '../../utility/MediaUtility'
+import { cancelBody, idempotent, resendBody } from '../../utility/TransferUtility'
 
 
 class RetryFeature extends BaseFeature {
@@ -74,14 +76,43 @@ class RetryFeature extends BaseFeature {
       }
 
       if (true === signal?.aborted) {
+        await cancelBody(res)
         throw signal.reason
+      }
+
+      // A stream body is sent again only from its reopen, and only where the
+      // method may be repeated; nothing buffers it to make it so.
+      const streamed = isStream(fetchdef?.body)
+      if (streamed && !idempotent(ctx, fetchdef)) {
+        if (threw) {
+          throw res
+        }
+        return res
+      }
+      if (streamed && 'function' !== typeof fetchdef.reopen) {
+        await cancelBody(res)
+        return this._spent(ctx, res)
       }
 
       const wait = this._backoff(res, attempt, minDelay, maxDelay, factor)
       this._track(ctx, attempt + 1, res, wait)
+      await cancelBody(res)
       await this._sleep(wait, signal)
       attempt++
+
+      if (streamed) {
+        fetchdef = { ...fetchdef, body: resendBody(fetchdef).body }
+      }
     }
+  }
+
+
+  _spent(this: any, ctx: any, res: any): Error {
+    const failed = res instanceof Error ? res.message : 'status ' + res?.status
+    const err = ctx.error('binary_source_spent', 'The request failed (' + failed +
+      ') and is not retried: its body is a stream, which cannot be sent again.')
+    Object.defineProperty(err, 'cause', { value: res, writable: true, configurable: true })
+    return err
   }
 
 
@@ -102,7 +133,7 @@ class RetryFeature extends BaseFeature {
 
 
   _backoff(this: any, res: any, attempt: number, minDelay: number, maxDelay: number, factor: number): number {
-    // Honour a server-provided Retry-After (seconds) when present.
+    // A server-provided Retry-After wins over the computed backoff.
     const ra = this._retryAfter(res)
     if (null != ra) {
       return Math.min(maxDelay, ra)
@@ -127,8 +158,7 @@ class RetryFeature extends BaseFeature {
     if (null == v) {
       return null
     }
-    const n = Number(v)
-    return isNaN(n) ? null : n * 1000
+    return retryAfterMs(String(v), Date.now())
   }
 
 
@@ -159,6 +189,29 @@ class RetryFeature extends BaseFeature {
       wait,
     })
   }
+}
+
+
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
+
+const IMF_FIXDATE =
+  /^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), (\d{2}) ([A-Z][a-z]{2}) (\d{4}) (\d{2}):(\d{2}):(\d{2}) GMT$/
+
+
+// RFC 9110 Retry-After: delay-seconds or an IMF-fixdate, else null.
+function retryAfterMs(value: string, now: number): number | null {
+  const s = value.replace(/^[ \t]+|[ \t]+$/g, '')
+  if (/^[0-9]+$/.test(s)) {
+    return Number(s) * 1000
+  }
+  const m = IMF_FIXDATE.exec(s)
+  const month = null == m ? -1 : MONTHS.indexOf(m[2])
+  if (null == m || month < 0 || +m[1] < 1 || 31 < +m[1] ||
+    23 < +m[4] || 59 < +m[5] || 60 < +m[6]) {
+    return null
+  }
+  const at = Date.UTC(+m[3], month, +m[1], +m[4], +m[5], +m[6])
+  return Math.max(0, at - now)
 }
 
 

@@ -31,9 +31,13 @@ projectname_<entity>_list | jq length      # one function per entity operation
 ```
 
 Errors are JSON on stderr with a non-zero return. Configuration is
-environment-first: `PROJECTENV_BASE`, `PROJECTENV_MODE` (live or test),
-`PROJECTENV_STORE`, and `PROJECTENV_<FEATURE>_ACTIVE=1` per feature. The
-README documents all of it.
+environment-first, and every client option is read through the option
+table in the entry script (`PROJECTNAME_SDK_OPTION`): the variable is
+`PROJECTENV_` and the option's path in upper case, with each dot as `_`,
+such as `PROJECTENV_BASE`, `PROJECTENV_ACCESS_TOKEN`,
+`PROJECTENV_TEST_ACTIVE` and `PROJECTENV_FEATURE_<NAME>_ACTIVE=1` per
+feature. A variable named for a key an option has left fails the request
+(`PROJECTNAME_SDK_REFUSED`). The README documents all of it.
 
 ## Test
 

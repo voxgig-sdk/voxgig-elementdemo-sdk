@@ -14,15 +14,22 @@ const __1 = require("..");
         const res = await sdk.direct({ path: '/ping' });
         (0, node_assert_1.equal)(res.ok, false, 'offline network must fail the call');
     });
-    (0, node_test_1.test)('failStatus simulation surfaces the error status', async () => {
-        const sdk = __1.ElementdemoSDK.test({ net: { failTimes: 1, failStatus: 503 } });
+    (0, node_test_1.test)('a simulated failure surfaces its status', async () => {
+        const sdk = __1.ElementdemoSDK.test({ net: { fail: { times: 1, status: 503 } } });
         const res = await sdk.direct({ path: '/ping' });
         (0, node_assert_1.equal)(res.ok, false);
         (0, node_assert_1.equal)(res.status, 503, 'simulated failure status is surfaced');
     });
+    (0, node_test_1.test)('the mock offers no text', async () => {
+        const plain = await __1.ElementdemoSDK.test().direct({ path: '/ping' });
+        (0, node_assert_1.equal)(plain.text, undefined, 'a test-mode result has no text');
+        const failed = await __1.ElementdemoSDK.test({ net: { fail: { times: 1, status: 503 } } })
+            .direct({ path: '/ping' });
+        (0, node_assert_1.equal)(failed.text, undefined, 'a simulated failure has no text');
+    });
     (0, node_test_1.test)('latency simulation delays the request', async () => {
         const delay = 60;
-        const sdk = __1.ElementdemoSDK.test({ net: { latency: delay } });
+        const sdk = __1.ElementdemoSDK.test({ net: { latency: { min: delay, max: delay } } });
         const start = Date.now();
         await sdk.direct({ path: '/ping' });
         const elapsed = Date.now() - start;

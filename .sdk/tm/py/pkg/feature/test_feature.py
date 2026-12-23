@@ -1,12 +1,17 @@
 # Elementdemo SDK test feature
 
 from __future__ import annotations
+import base64
+import hashlib
+import io
 import re
 import random
-import time
+import threading
 
 from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
 from projectname_sdk.feature.base_feature import ElementdemoBaseFeature
+from projectname_sdk.utility.transfer import body_faults
+from projectname_sdk.utility.param import param_value
 
 
 # The `body.<key>` form of an op's response transform: the mock wraps its
@@ -59,14 +64,22 @@ class ElementdemoTestFeature(ElementdemoBaseFeature):
         self.active = True
         self.client = None
         self.options = None
+        # Requests at once share the records and the call count, under this lock.
+        self._mock_lock = threading.Lock()
+        # A slot's bytes, beside the records and never in them.
+        self._slots_lock = threading.Lock()
+        self._bytes = {}
 
     def init(self, ctx, options):
         self.client = ctx.client
         self.options = options
+        own = options if isinstance(options, dict) else {}
 
-        entity = vs.getprop(options, "entity")
+        entity = own.get("entity")
         if not isinstance(entity, dict):
             entity = {}
+        self._bytes = {}
+        self.seed_slots(own.get("binary"))
 
         self.client.mode = "test"
 
@@ -75,7 +88,7 @@ class ElementdemoTestFeature(ElementdemoBaseFeature):
 
         test_self = self
 
-        def test_fetcher(fctx, _fullurl, _fetchdef):
+        def answer(fctx, _fullurl, _fetchdef):
             # Shape the mock payload the way the real API would, so the op's
             # response transform recovers the entity from it. A point carrying
             # transform.res of `body.item` describes an API that answers
@@ -112,7 +125,8 @@ class ElementdemoTestFeature(ElementdemoBaseFeature):
                     "status": status,
                     "statusText": "OK",
                     "json": lambda: payload,
-                    "body": "not-used",
+                    # Bytes, not text: the mock offers no text.
+                    "body": b"not-used",
                 }
                 if isinstance(extra, dict):
                     for k, v in extra.items():
@@ -120,25 +134,18 @@ class ElementdemoTestFeature(ElementdemoBaseFeature):
                 return out, None
 
             op = fctx.op
+            # A record created for an entity nothing seeded is kept for the next call.
             entmap = vs.getprop(entity, op.entity)
             if not isinstance(entmap, dict):
                 entmap = {}
+                entity[op.entity] = entmap
 
-            # For single-entity ops (load, remove) with an empty explicit
-            # match, fall back to the id the entity client already knows from a
-            # prior create/load (in fctx.match / fctx.data). Mirrors the TS
-            # mock where param() resolves the id from that accumulated state.
-            def _resolve_match(explicit):
-                if isinstance(explicit, dict) and len(explicit) > 0:
-                    return explicit
-                for src in (getattr(fctx, "match", None), getattr(fctx, "data", None)):
-                    v = vs.getprop(src, "id") if src is not None else None
-                    if v is not None and v != "__UNDEFINED__":
-                        return {"id": v}
-                return {}
+            slotkind = _slot_kind(fctx.config, op.entity, getattr(fctx, "point", None), op.name)
+            if slotkind in ("read", "write"):
+                return test_self._slot_answer(fctx, op, entmap, _fetchdef, slotkind, respond)
 
             if op.name == "load":
-                args = test_self.build_args(fctx, op, _resolve_match(fctx.reqmatch))
+                args = test_self.build_args(fctx, op, fctx.reqmatch)
                 found = vs.select(entmap, args)
                 ent = vs.getelem(found, 0)
                 if ent is None:
@@ -159,25 +166,7 @@ class ElementdemoTestFeature(ElementdemoBaseFeature):
                 return respond(200, out)
 
             elif op.name == "update" or op.name == "patch":
-                # Match the existing entity by id only (or its alias). reqdata
-                # also contains the new field values, which would otherwise
-                # cause select to filter out the entity we want to update.
-                # When reqdata has no id, fall back to the id the entity
-                # client carries from a prior create/load (in fctx.match /
-                # fctx.data), mirroring the TS mock where param(ctx,'id')
-                # resolves from accumulated state.
-                update_match = {}
-                if isinstance(fctx.reqdata, dict):
-                    if "id" in fctx.reqdata:
-                        update_match["id"] = fctx.reqdata["id"]
-                    alias_map = getattr(op, "alias_map", None)
-                    if alias_map is not None:
-                        alias_id = vs.getprop(alias_map, "id")
-                        if alias_id is not None and alias_id in fctx.reqdata:
-                            update_match[alias_id] = fctx.reqdata[alias_id]
-                if not update_match:
-                    update_match = _resolve_match({})
-                args = test_self.build_args(fctx, op, update_match)
+                args = test_self.build_args(fctx, op, _record(fctx.reqdata))
                 found = vs.select(entmap, args)
                 ent = vs.getelem(found, 0)
                 if ent is None:
@@ -187,10 +176,13 @@ class ElementdemoTestFeature(ElementdemoBaseFeature):
                     vs.merge([ent, _record(fctx.reqdata)])
                 vs.delprop(ent, "$KEY")
                 out = vs.clone(ent)
+                if slotkind == "parts":
+                    return test_self._parts_answer(fctx, op.entity, vs.getprop(ent, "id"),
+                                                   _fetchdef, respond(200, out))
                 return respond(200, out)
 
             elif op.name == "remove":
-                args = test_self.build_args(fctx, op, _resolve_match(fctx.reqmatch))
+                args = test_self.build_args(fctx, op, fctx.reqmatch)
                 found = vs.select(entmap, args)
                 ent = vs.getelem(found, 0)
                 # Remove only the first matched entity. If nothing matches,
@@ -202,7 +194,7 @@ class ElementdemoTestFeature(ElementdemoBaseFeature):
 
             elif op.name == "create":
                 test_self.build_args(fctx, op, fctx.reqdata)
-                eid = fctx.utility.param(fctx, "id")
+                eid = param_value(fctx, fctx.point, "id")
                 if eid is None:
                     eid = "%04x%04x%04x%04x" % (
                         random.randint(0, 0xFFFF), random.randint(0, 0xFFFF),
@@ -218,20 +210,163 @@ class ElementdemoTestFeature(ElementdemoBaseFeature):
                         entmap[eid] = ent
                     vs.delprop(ent, "$KEY")
                     out = vs.clone(ent)
+                    if slotkind == "parts":
+                        return test_self._parts_answer(fctx, op.entity, eid, _fetchdef,
+                                                       respond(200, out))
                     return respond(200, out)
                 return respond(200, ent)
 
             return respond(404, None, {"statusText": "Unknown operation"})
 
+        def test_fetcher(fctx, fullurl, fetchdef):
+            with test_self._mock_lock:
+                return answer(fctx, fullurl, fetchdef)
+
         # Optional network behaviour simulation over the mock transport.
         # Enable per test via SDK.test({"net": {"latency": ..., ...}}). When
         # "net" is absent the mock behaves exactly as before (no wrapping),
         # so existing generated tests are unaffected.
-        net = vs.getprop(options, "net")
+        net = own.get("net")
         if isinstance(net, dict):
             ctx.utility.fetcher = self.make_netsim(net, test_fetcher)
         else:
             ctx.utility.fetcher = test_fetcher
+
+    # `binary: { <entity>: { <id>: { <slot>: content | { data, type, digest } } } }`,
+    # where content is a string (its UTF-8), bytes, or a list of byte values.
+    # The entity's unnamed slot is seeded as `$body`. A seeded digest is
+    # answered as given, so a test can serve one that does not match. A test
+    # seeds more the same way. The test options are cloned as JSON, so bytes
+    # reach the store through them as a list of byte values, and as bytes only
+    # by a call here.
+    def seed_slots(self, seeds):
+        if not isinstance(seeds, dict):
+            return
+        with self._slots_lock:
+            for entity, ids in seeds.items():
+                for eid, slots in (ids or {}).items():
+                    for slot, seed in (slots or {}).items():
+                        # Seeded with no type: served as the type the point declares.
+                        stored = {"type": "application/octet-stream", "untyped": True}
+                        if isinstance(seed, dict):
+                            stored["data"] = _seed_bytes(seed.get("data"))
+                            if isinstance(seed.get("type"), str):
+                                stored["type"] = seed["type"]
+                                stored.pop("untyped")
+                            if isinstance(seed.get("digest"), str):
+                                stored["digest"] = seed["digest"]
+                        else:
+                            stored["data"] = _seed_bytes(seed)
+                        self._bytes[_slot_key(entity, eid, "" if slot == "$body" else slot)] = stored
+
+    # Slots described, never their bytes: `{ entity: { id: { slot: { size, type, etag } } } }`.
+    def slots(self):
+        out = {}
+        with self._slots_lock:
+            for (entity, eid, slot), stored in self._bytes.items():
+                out.setdefault(entity, {}).setdefault(eid, {})[slot] = _describe(_tagged(stored))
+        return out
+
+    # The record a slot point names by its path parameters. A point with none
+    # names the entity's one record: the first by key, where more are held.
+    def _slot_record(self, ctx, op, entmap):
+        args = {}
+        for part in vs.getprop(ctx.point, "parts") or []:
+            m = _PATH_PARAM.match(str(part))
+            if m is not None:
+                args[m.group(1)] = param_value(ctx, ctx.point, m.group(1))
+        if not args:
+            keys = vs.keysof(entmap)
+            ent = vs.getprop(entmap, keys[0]) if keys else None
+        else:
+            ent = vs.getelem(vs.select(entmap, self.build_args(ctx, op, args)), 0)
+        if ent is not None:
+            vs.delprop(ent, "$KEY")
+        return ent
+
+    def _slot_answer(self, ctx, op, entmap, fetchdef, way, respond):
+        ent = self._slot_record(ctx, op, entmap)
+        if ent is None:
+            return respond(404, None, {"statusText": "Not found"})
+        slot = vs.getpath(ctx.point, ["select", "$action"])
+        key = _slot_key(op.entity, vs.getprop(ent, "id"), slot if isinstance(slot, str) else "")
+        headers = fetchdef.get("headers")
+        with self._slots_lock:
+            stored = self._bytes.get(key)
+            if stored is not None:
+                _tagged(stored)
+
+        if way == "write":
+            data = _body_bytes(fetchdef.get("body"))
+            if 0 != _precondition(stored, headers, False):
+                return respond(412, None, {"statusText": "Precondition Failed"})
+            if not _digest_holds(_header(headers, "repr-digest"), data):
+                return respond(400, None, {"statusText": "Digest Mismatch"})
+            mtype = _header(headers, "content-type").strip() or "application/octet-stream"
+            stored = _tagged({"data": data, "type": mtype})
+            with self._slots_lock:
+                self._bytes[key] = stored
+            _explain_slot(ctx, stored)
+            return respond(200, vs.clone(ent), {"headers": {"etag": stored["etag"]}})
+
+        if stored is None:
+            return respond(404, None, {"statusText": "Not found"})
+        _explain_slot(ctx, stored)
+
+        size = len(stored["data"])
+        cond = _precondition(stored, headers, True)
+        if cond == 412:
+            return _bytes_answer(412, "Precondition Failed", {}, None), None
+        if cond == 304:
+            return _bytes_answer(304, "Not Modified", {"etag": stored["etag"]}, None), None
+
+        declared = vs.getpath(ctx.point, "response.media")
+        mtype = declared if stored.get("untyped") and isinstance(declared, str) else stored["type"]
+        tags = {"etag": stored["etag"], "accept-ranges": "bytes", "repr-digest": stored["digest"],
+                "content-type": mtype}
+        if_range = _header(headers, "if-range").strip()
+        if if_range == "" or if_range == stored["etag"]:
+            bounds = _range_of(_header(headers, "range"), size)
+            if bounds == "none":
+                return _bytes_answer(416, "Range Not Satisfiable",
+                                     {"content-range": "bytes */" + str(size)}, None), None
+            if bounds is not None:
+                start, end = bounds
+                tags["content-length"] = str(end - start + 1)
+                tags["content-range"] = "bytes %d-%d/%d" % (start, end, size)
+                return _bytes_answer(206, "Partial Content", tags,
+                                     stored["data"][start:end + 1]), None
+        tags["content-length"] = str(size)
+        return _bytes_answer(200, "OK", tags, stored["data"]), None
+
+    # A multipart write fills a slot per binary field, named for the field.
+    def _parts_answer(self, ctx, entity, eid, fetchdef, answer):
+        binary = _binary_fields(ctx.point)
+        data = _body_bytes(fetchdef.get("body"))
+        m = _BOUNDARY.search(_header(fetchdef.get("headers"), "content-type"))
+        if m is None:
+            return {"status": 400, "statusText": "Bad Request", "headers": {}}, None
+        delim = ("--" + (m.group(1) or m.group(2))).encode("latin-1")
+        for chunk in data.split(delim)[1:]:
+            if chunk.startswith(b"--"):
+                break
+            at = chunk.find(b"\r\n\r\n")
+            if at < 0:
+                continue
+            head = chunk[2:at].decode("latin-1")
+            content = chunk[at + 4:]
+            if content.endswith(b"\r\n"):
+                content = content[:-2]
+            nm = _PART_NAME.search(head)
+            if nm is None or nm.group(1) not in binary:
+                continue
+            tm = _PART_TYPE.search(head)
+            mtype = tm.group(1).strip() if tm is not None and tm.group(1).strip() else \
+                "application/octet-stream"
+            with self._slots_lock:
+                self._bytes[_slot_key(entity, eid, nm.group(1))] = _tagged(
+                    {"data": bytes(content), "type": mtype})
+        return answer
 
     # Wrap a transport with simulated network conditions: latency (fixed or
     # {min,max}), a budget of first-N failures (failTimes -> failStatus),
@@ -253,43 +388,49 @@ class ElementdemoTestFeature(ElementdemoBaseFeature):
             mx = mn if mx is None else int(mx)
             return mn if mx <= mn else mn + ((mx - mn) >> 1)
 
-        def sleep(ms):
-            if ms is None or ms <= 0:
-                return
-            net_sleep = vs.getprop(net, "sleep")
-            if callable(net_sleep):
-                net_sleep(ms)
-                return
-            time.sleep(ms / 1000.0)
+        def sleep(ms, fetchdef):
+            signal = fetchdef.get("signal") if isinstance(fetchdef, dict) else None
+            return self._wait(ms, vs.getprop(net, "sleep"), signal)
+
+        faults = body_faults(vs.getprop(net, "body"),
+            lambda ms: self._wait(ms, vs.getprop(net, "sleep")))
 
         def netsim_fetcher(fctx, url, fetchdef):
-            self._netcalls += 1
-            call = self._netcalls
+            with self._mock_lock:
+                self._netcalls += 1
+                call = self._netcalls
 
             if vs.getprop(net, "offline") is True:
-                sleep(pick_latency())
+                if sleep(pick_latency(), fetchdef):
+                    return None, self._aborted(fctx)
                 return None, fctx.make_error("netsim_offline",
                     'Simulated network offline (URL was: "' + url + '")')
 
             if call <= int(vs.getprop(net, "errorTimes") or 0):
-                sleep(pick_latency())
+                if sleep(pick_latency(), fetchdef):
+                    return None, self._aborted(fctx)
                 return None, fctx.make_error("netsim_conn",
                     "Simulated connection error (call " + str(call) + ")")
 
             if call <= int(vs.getprop(net, "failTimes") or 0):
-                sleep(pick_latency())
+                if sleep(pick_latency(), fetchdef):
+                    return None, self._aborted(fctx)
                 status = vs.getprop(net, "failStatus")
                 status = 503 if status is None else status
                 return {
                     "status": status,
                     "statusText": "Simulated Failure",
-                    "body": "not-used",
+                    "body": b"not-used",
                     "json": lambda: None,
                     "headers": {},
                 }, None
 
-            sleep(pick_latency())
-            return inner(fctx, url, fetchdef)
+            if sleep(pick_latency(), fetchdef):
+                return None, self._aborted(fctx)
+            res, err = inner(fctx, url, fetchdef)
+            if err is not None:
+                return res, err
+            return faults(fctx, res, fetchdef), None
 
         return netsim_fetcher
 
@@ -326,9 +467,10 @@ class ElementdemoTestFeature(ElementdemoBaseFeature):
 
         # Path AND query: a path-only read misses a query-addressed record
         # (e.g. GET /result?trace_id=), which has no path param at all.
-        params_path = vs.getpath(point, "args.params")
+        # select marks each child it reads, and the point is the shared config's.
+        params_path = vs.clone(vs.getpath(point, "args.params"))
         reqd_params = vs.select(params_path, {"reqd": True})
-        query_path = vs.getpath(point, "args.query")
+        query_path = vs.clone(vs.getpath(point, "args.query"))
         reqd_query = vs.select(query_path, {"reqd": True})
         reqd = (vs.transform(reqd_params, ["`$EACH`", "", "`$KEY.name`"]) or []) + \
             (vs.transform(reqd_query, ["`$EACH`", "", "`$KEY.name`"]) or [])
@@ -336,25 +478,46 @@ class ElementdemoTestFeature(ElementdemoBaseFeature):
         qand = []
         q = {"`$AND`": qand}
 
-        if args is not None:
-            keys = vs.keysof(args)
-            if keys is not None:
-                for key in keys:
-                    is_id = (key == "id")
-                    selected = vs.select(reqd, key)
-                    is_reqd = not vs.isempty(selected)
+        ename = ctx.entity.get_name()
+        idfrom = vs.getpath(ctx.config, "entity." + ename + ".id.from")
+        if not isinstance(idfrom, dict):
+            idfrom = {}
 
-                    if is_id or is_reqd:
-                        v = ctx.utility.param(ctx, key)
-                        ka = None
-                        if op.alias is not None:
-                            ka = vs.getprop(op.alias, key)
+        names = list(vs.keysof(args) or []) if args is not None else []
 
-                        qor = [{key: v}]
-                        if ka is not None and isinstance(ka, str):
-                            qor.append({ka: v})
+        # With no id in the call, the entity's held id (or composite parts) stands in.
+        if vs.getprop(args, "id") is None:
+            parts = vs.getpath(ctx.config, "entity." + ename + ".id.parts")
+            if not isinstance(parts, list):
+                parts = [] if opname == "list" else ["id"]
+            for part in parts:
+                pname = str(part)
+                if pname not in names and (_held(getattr(ctx, "match", None), pname) or
+                                           _held(getattr(ctx, "data", None), pname)):
+                    names.append(pname)
 
-                        qand.append({"`$OR`": qor})
+        for key in names:
+            is_id = (key == "id")
+            selected = vs.select(reqd, key)
+            is_reqd = not vs.isempty(selected)
+
+            if is_id or is_reqd:
+                v = param_value(ctx, ctx.point, key)
+                ka = None
+                if op.alias is not None:
+                    ka = vs.getprop(op.alias, key)
+
+                qor = [{key: v}]
+                if ka is not None and isinstance(ka, str):
+                    qor.append({ka: v})
+
+                # An alternative, never a replacement: a seed keeping the
+                # parameter flat is still found.
+                kf = idfrom.get(key)
+                if isinstance(kf, str) and kf != key:
+                    qor.append(_nest(kf, v))
+
+                qand.append({"`$OR`": qor})
 
         q["`$AND`"] = qand
 
@@ -362,3 +525,179 @@ class ElementdemoTestFeature(ElementdemoBaseFeature):
             ctx.ctrl.explain["test"] = {"query": q}
 
         return q
+
+
+_PATH_PARAM = re.compile(r"^\{([^{}/]+)\}$")
+_BOUNDARY = re.compile(r'boundary=(?:"([^"]+)"|([^;\s]+))', re.I)
+_PART_NAME = re.compile(r'^content-disposition:[^\r\n]*;\s*name="([^"]*)"', re.I | re.M)
+_PART_TYPE = re.compile(r"^content-type:\s*([^\r\n]*)$", re.I | re.M)
+_RANGE = re.compile(r"^\s*bytes\s*=\s*(\d*)\s*-\s*(\d*)\s*$", re.I)
+
+
+# What a point moves: bytes out of a slot, bytes into one, or a multipart
+# body whose binary fields each fill a slot. An unnamed raw binary body is a
+# slot's only where the entity also reads an unnamed slot; elsewhere it is
+# the operation's own body, and the operation answers as any other.
+def _slot_kind(config, entity, point, opname):
+    if not isinstance(point, dict):
+        return None
+    writes = opname in ("create", "update", "patch")
+    response = point.get("response") if isinstance(point.get("response"), dict) else {}
+    body = point.get("body") if isinstance(point.get("body"), dict) else {}
+    if opname == "load" and response.get("kind") == "raw" and response.get("binary") is True:
+        return "read"
+    if writes and body.get("kind") == "raw" and body.get("binary") is True:
+        named = isinstance(point.get("select"), dict) and point["select"].get("$action")
+        return "write" if named or _unnamed_read(config, entity) else None
+    if writes and body.get("kind") == "multipart" and _binary_fields(point):
+        return "parts"
+    return None
+
+
+def _unnamed_read(config, entity):
+    points = vs.getpath(config, ["entity", entity, "op", "load", "points"])
+    return any(isinstance(p, dict) and p.get("active") is not False and
+               not (p.get("select") or {}).get("$action") and
+               (p.get("response") or {}).get("kind") == "raw" and
+               (p.get("response") or {}).get("binary") is True for p in points or [])
+
+
+def _binary_fields(point):
+    fields = vs.getpath(point, ["body", "fields"])
+    return [f["name"] for f in fields or [] if isinstance(f, dict) and f.get("binary") is True
+            and isinstance(f.get("name"), str)]
+
+
+def _slot_key(entity, eid, slot):
+    return (entity, str(eid), slot)
+
+
+def _seed_bytes(value):
+    if isinstance(value, str):
+        return value.encode("utf-8")
+    if isinstance(value, (bytes, bytearray, memoryview)):
+        return bytes(value)
+    if isinstance(value, list):
+        return bytes(int(b) & 255 for b in value)
+    return b""
+
+
+def _describe(stored):
+    return {"size": len(stored["data"]), "type": stored["type"], "etag": stored["etag"]}
+
+
+# The strong etag and the digest, computed once.
+def _tagged(stored):
+    if "etag" not in stored:
+        sum256 = hashlib.sha256(stored["data"]).digest()
+        stored.setdefault("digest", "sha-256=:" + base64.b64encode(sum256).decode("ascii") + ":")
+        stored["etag"] = '"' + sum256[:16].hex() + '"'
+    return stored
+
+
+# The whole request body as bytes, copied: the caller keeps its own buffer.
+def _body_bytes(body):
+    if body is None:
+        return b""
+    if isinstance(body, str):
+        return body.encode("utf-8")
+    if isinstance(body, (bytes, bytearray, memoryview)):
+        return bytes(body)
+    if callable(getattr(body, "read", None)):
+        chunks = []
+        while True:
+            chunk = body.read(65536)
+            if not chunk:
+                return b"".join(chunks)
+            chunks.append(chunk if isinstance(chunk, bytes) else bytes(chunk))
+    return str(body).encode("utf-8")
+
+
+def _header(headers, name):
+    if not isinstance(headers, dict):
+        return ""
+    for key, val in headers.items():
+        if name == str(key).lower():
+            return str(val)
+    return ""
+
+
+def _etags(header):
+    return [tag.strip() for tag in header.split(",") if tag.strip()]
+
+
+# The 412 or 304 a request's conditions call for (RFC 9110 13.2.2), or 0.
+def _precondition(stored, headers, read):
+    if_match = _header(headers, "if-match").strip()
+    if if_match and not (stored is not None and any(
+            tag == "*" or tag == stored["etag"] for tag in _etags(if_match))):
+        return 412
+    if_none = _header(headers, "if-none-match").strip()
+    if if_none and stored is not None:
+        for tag in _etags(if_none):
+            if tag == "*" or _weakless(tag) == _weakless(stored["etag"]):
+                return 304 if read else 412
+    return 0
+
+
+def _weakless(tag):
+    return tag[2:] if tag.startswith("W/") else tag
+
+
+# One range of `bytes=a-b`, `bytes=a-` or `bytes=-n`: its bounds, "none"
+# when it cannot be satisfied, or None to answer the whole, as a server may.
+def _range_of(header, size):
+    m = _RANGE.match(header or "")
+    if m is None or (m.group(1) == "" and m.group(2) == ""):
+        return None
+    if m.group(1) == "":
+        last = int(m.group(2))
+        if last == 0 or size == 0:
+            return "none"
+        return max(size - last, 0), size - 1
+    start = int(m.group(1))
+    end = int(m.group(2)) if m.group(2) != "" else size - 1
+    if size <= start:
+        return "none"
+    if end < start:
+        return None
+    return start, min(end, size - 1)
+
+
+# An upload's Repr-Digest in SHA-256 or SHA-512, where it sends one, must
+# match what arrived.
+def _digest_holds(header, data):
+    for alg, fn in (("sha-256", hashlib.sha256), ("sha-512", hashlib.sha512)):
+        m = re.search(r"(?:^|,)\s*" + alg + r"\s*=\s*:([^:]*):", header or "", re.I)
+        if m is not None:
+            return m.group(1) == base64.b64encode(fn(data).digest()).decode("ascii")
+    return True
+
+
+# An answer of bytes, as a body the transport would stream.
+def _bytes_answer(status, status_text, headers, data):
+    out = {"status": status, "statusText": status_text, "headers": headers}
+    if data is not None:
+        out["body"] = io.BytesIO(bytes(data))
+    return out
+
+
+def _explain_slot(ctx, stored):
+    explain = getattr(getattr(ctx, "ctrl", None), "explain", None)
+    if isinstance(explain, dict):
+        test = explain.get("test") if isinstance(explain.get("test"), dict) else {}
+        test["slot"] = _describe(stored)
+        explain["test"] = test
+
+
+def _held(src, key):
+    v = vs.getprop(src, key) if src is not None else None
+    return v is not None and v != "__UNDEFINED__"
+
+
+# The value under a dotted record path, as a nested dict.
+def _nest(path, value):
+    out = value
+    for key in reversed(path.split(".")):
+        out = {key: out}
+    return out

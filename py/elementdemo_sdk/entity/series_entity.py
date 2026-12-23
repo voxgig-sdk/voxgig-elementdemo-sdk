@@ -4,18 +4,30 @@ from __future__ import annotations
 
 from elementdemo_sdk.utility.voxgig_struct import voxgig_struct as vs
 from elementdemo_sdk.core import helpers
+from elementdemo_sdk.core.binary_source import source_at
+from typing import Optional
+
 from elementdemo_sdk.elementdemo_types import (
     Series,
     SeriesLoadMatch,
     SeriesListMatch,
+    SeriesMatch,
 )
+
 
 
 class SeriesEntity:
 
-    def __init__(self, client, entopts=None):
-        if entopts is None:
-            entopts = {}
+    # `active` is the one entity option; any other member of the accessor's
+    # argument starts the match, so `client.Moon({"planet_id": ...})` names the parent.
+    def __init__(self, client, entarg=None):
+        entopts = {}
+        match = {}
+        for k, v in (entarg or {}).items():
+            if "active" == k:
+                entopts[k] = v
+            else:
+                match[k] = v
         if "active" not in entopts:
             entopts["active"] = True
         elif entopts["active"] is False:
@@ -25,11 +37,12 @@ class SeriesEntity:
 
         self._name = "series"
         self._client = client
-        self._utility = client.get_utility()
+        # The client's own utility, as every context of the client holds it.
+        self._utility = client.get_root_ctx().utility
         self._entopts = entopts
         self._data = {}
         self._deleted = False
-        self._match = {}
+        self._match = vs.clone(match)
 
         self._entctx = self._utility.make_context({
             "entity": self,
@@ -57,8 +70,19 @@ class SeriesEntity:
             opts[k] = v
         return SeriesEntity(self._client, opts)
 
+
+
+
+    # A record never holds a binary source: one anywhere in args is refused,
+    # and the record is left as it was.
     def data_set(self, args=None):
         if args is not None:
+            stray = source_at(args)
+            if stray is not None:
+                raise self._entctx.make_error(
+                    "binary_source_refused", 'A binary source was passed to data_set() in "' +
+                    stray + '": a record never holds one. Send it with the operation that '
+                    "declares the field, or with entity.binary(slot).put().")
             self._data = vs.clone(args)
             self._utility.feature_hook(self._entctx, "SetData")
 
@@ -66,12 +90,12 @@ class SeriesEntity:
         self._utility.feature_hook(self._entctx, "GetData")
         return vs.clone(self._data)
 
-    def match_set(self, args=None):
+    def match_set(self, args: Optional[SeriesMatch] = None):
         if args is not None:
             self._match = helpers.to_map(vs.clone(args)) or {}
             self._utility.feature_hook(self._entctx, "SetMatch")
 
-    def match_get(self) -> Series:
+    def match_get(self) -> SeriesMatch:
         self._utility.feature_hook(self._entctx, "GetMatch")
         return vs.clone(self._match)
 
@@ -112,10 +136,15 @@ class SeriesEntity:
                 return bool(signal())
             return bool(getattr(signal, "aborted", False))
 
+        predone = False
+
         # The pipeline runs as the caller iterates, so its errors leave
         # through the same catch path as an operation's.
         try:
             failed = self._stream_steps(ctx)
+            if failed is None:
+                predone = True
+                utility.feature_hook(ctx, "PreDone")
             result = ctx.result
 
             # Inbound: prefer the streaming feature's incremental generator;
@@ -152,8 +181,11 @@ class SeriesEntity:
                 err = hookerr
             if self._unexpected(ctx, err) is not None:
                 raise err from None
+        finally:
+            if not predone:
+                self._late_done(ctx)
 
-    # The steps an operation runs, with their hooks; the first that fails
+    # The steps before PreDone, with their hooks; the first that fails
     # hands back its error.
     def _stream_steps(self, ctx):
         utility = self._utility
@@ -188,7 +220,6 @@ class SeriesEntity:
         if err is not None:
             return err
 
-        utility.feature_hook(ctx, "PreDone")
         return None
 
     
@@ -252,6 +283,7 @@ class SeriesEntity:
 
     def _run_op(self, ctx, post_done):
         utility = self._utility
+        predone = False
 
         try:
             utility.feature_hook(ctx, "PrePoint")
@@ -289,6 +321,7 @@ class SeriesEntity:
             if err is not None:
                 return utility.make_error(ctx, err)
 
+            predone = True
             utility.feature_hook(ctx, "PreDone")
 
             post_done()
@@ -323,6 +356,20 @@ class SeriesEntity:
             if self._unexpected(ctx, err) is None:
                 return None
             raise err from None
+
+        finally:
+            # A refusal, a failed step or a raise left before PreDone.
+            if not predone:
+                self._late_done(ctx)
+
+    # PreDone on an exit that left before it. What the hook raises leaves
+    # cleaned, in place of the error already on its way out.
+    def _late_done(self, ctx):
+        try:
+            self._utility.feature_hook(ctx, "PreDone")
+        except Exception as err:
+            if self._unexpected(ctx, err) is not None:
+                raise err from None
 
     # An error a hook raised never passed through make_error: it is cleaned,
     # and so is the explain record it interrupted. None when the caller

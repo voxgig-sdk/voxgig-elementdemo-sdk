@@ -1,11 +1,18 @@
 # Elementdemo SDK utility: make_request
 
 from __future__ import annotations
+from typing import TYPE_CHECKING, Any
+from elementdemo_sdk.core.control import signal_set
 from elementdemo_sdk.core.response import ElementdemoResponse
 from elementdemo_sdk.core.result import ElementdemoResult
+from elementdemo_sdk.core.binary_source import BodyPlan
+from elementdemo_sdk.utility.transfer import register_location
+
+if TYPE_CHECKING:
+    from elementdemo_sdk.core.context import ElementdemoContext
 
 
-def make_request_util(ctx):
+def make_request_util(ctx: ElementdemoContext) -> tuple[ElementdemoResponse | None, Any]:
     pre = ctx.out.get("request")
     if pre is not None:
         # A feature hook may short-circuit with an error (see make_point).
@@ -31,24 +38,48 @@ def make_request_util(ctx):
         spec.step = "postrequest"
         return response, None
 
+    # The transfer record later holds a read's bytes: the record never has it.
     if ctx.ctrl.explain is not None:
-        ctx.ctrl.explain["fetchdef"] = fetchdef
+        ctx.ctrl.explain["fetchdef"] = {k: v for k, v in fetchdef.items()
+                                        if k not in ("transfer", "reopen")}
+
+    # What the transport is handed, for the hooks after this step.
+    ctx.out["fetchdef"] = fetchdef
 
     spec.step = "prerequest"
 
     url = fetchdef.get("url", "")
-    fetched, fetch_err = utility.fetcher(ctx, url, fetchdef)
+    signal = getattr(ctx.ctrl, "signal", None)
+    if signal_set(signal):
+        fetched, fetch_err = None, True
+    else:
+        fetched, fetch_err = utility.fetcher(ctx, url, fetchdef)
 
-    if fetch_err is not None:
+    # The transport runs to its end: a request whose signal was set meanwhile
+    # is cancelled, whatever the transport returned for it.
+    if signal_set(signal):
+        response.err = ctx.make_error("request_aborted", "request aborted")
+    elif fetch_err is not None:
         response.err = fetch_err
     elif fetched is None:
         response = ElementdemoResponse({
             "err": ctx.make_error("request_no_response", "response: undefined"),
         })
     elif isinstance(fetched, dict):
+        register_location(ctx, url, fetched)
         response = ElementdemoResponse(fetched)
     else:
         response.err = ctx.make_error("request_invalid_response", "response: invalid type")
+
+    # A source that failed while the transport read it says why; the
+    # transport's own report names only itself.
+    failure = getattr(spec.body, "failure", None) if isinstance(spec.body, BodyPlan) else None
+    if failure is not None and response.err is not None and not signal_set(signal):
+        response.err = failure
+
+    # A source the request did not take to its end is let go.
+    if isinstance(spec.body, BodyPlan):
+        spec.body.release()
 
     spec.step = "postrequest"
     ctx.response = response

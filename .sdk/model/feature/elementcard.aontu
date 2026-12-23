@@ -4,7 +4,7 @@
 # A CUSTOM feature, defined in this project's own `.sdk`.
 # It is shape-triggered, not entity-bound: any single-record result carrying
 # `number`, `symbol`, `name` and `mass` gets a card, which is what lets the
-# language-neutral corpus cases in `.sdk/test/feature/elementcard.aon` drive
+# language-neutral corpus cases in `.sdk/test/feature/elementcard.aontu` drive
 # it without naming an entity.
 #
 # The card, exactly (inner width 9; name and mass centred, left-biased;
@@ -30,8 +30,8 @@ main: kit: feature: elementcard: {
 
   config: {
     # Off by default, like every optional feature. A consumer turns it on
-    # with options.feature.elementcard.active = true; print additionally
-    # writes each rendered card to the diagnostic stream.
+    # with the option feature.elementcard.active; feature.elementcard.print
+    # also writes each rendered card to the diagnostic stream.
     options: {
       active: false
       print: false
@@ -41,4 +41,13 @@ main: kit: feature: elementcard: {
   hook: {
     PreResult: { active: true }
   }
+}
+
+
+# What each option is called and means. sdkgen 5 reads the block into the
+# option's record, `feature.elementcard.<name>`, which every target's option
+# table, README and REFERENCE are built from. `active` has the standard
+# description.
+main: kit: feature: elementcard: option: {
+  print: desc: 'Whether each card is also written to the diagnostic stream.'
 }

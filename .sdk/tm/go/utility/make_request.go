@@ -1,9 +1,18 @@
 package utility
 
-import "GOMODULE/core"
+import (
+	"context"
+
+	"GOMODULE/core"
+)
 
 func makeRequestUtil(ctx *core.Context) (*core.Response, error) {
 	if ctx.Out["request"] != nil {
+		// A PreRequest hook (the binary feature's switches) refuses the
+		// operation by placing its error here.
+		if err, ok := ctx.Out["request"].(error); ok {
+			return nil, err
+		}
 		if resp, ok := ctx.Out["request"].(*core.Response); ok {
 			return resp, nil
 		}
@@ -29,16 +38,42 @@ func makeRequestUtil(ctx *core.Context) (*core.Response, error) {
 		return response, nil
 	}
 
+	// The transfer record later holds a read's bytes: the record never has it.
 	if ctx.Ctrl.Explain != nil {
-		ctx.Ctrl.Explain["fetchdef"] = fetchdef
+		shown := map[string]any{}
+		for k, v := range fetchdef {
+			if "transfer" != k && "reopen" != k {
+				shown[k] = v
+			}
+		}
+		ctx.Ctrl.Explain["fetchdef"] = shown
 	}
+
+	// What the transport is handed, for the hooks after this step.
+	ctx.Out["fetchdef"] = fetchdef
 
 	spec.Step = "prerequest"
 
 	url, _ := fetchdef["url"].(string)
-	fetched, fetchErr := utility.Fetcher(ctx, url, fetchdef)
+	var fetched any
+	var fetchErr error
+	if aborted(ctx) {
+		fetchErr = context.Canceled
+	} else {
+		fetched, fetchErr = utility.Fetcher(ctx, url, fetchdef)
+		if nil == fetchErr {
+			registerLocation(ctx, url, fetched)
+		}
+	}
 
+	// A transport may return an answer beside its error.
 	if fetchErr != nil {
+		CancelBody(fetched)
+	}
+
+	if fetchErr != nil && aborted(ctx) {
+		response.Err = ctx.MakeError("request_aborted", "request aborted")
+	} else if fetchErr != nil {
 		response.Err = fetchErr
 	} else if fetched == nil {
 		response = core.NewResponse(map[string]any{
@@ -52,8 +87,26 @@ func makeRequestUtil(ctx *core.Context) (*core.Response, error) {
 		}
 	}
 
+	// A source that failed while the transport read it says why; the
+	// transport's own report names only itself.
+	if plan, ok := spec.Body.(*core.BodyPlan); ok && nil != plan.Failure && nil != response.Err &&
+		!aborted(ctx) {
+		response.Err = plan.Failure
+	}
+
+	// A source the request did not take to its end is let go.
+	if plan, ok := spec.Body.(*core.BodyPlan); ok {
+		plan.Release()
+	}
+
 	spec.Step = "postrequest"
 	ctx.Response = response
 
 	return response, nil
+}
+
+// A request that failed once its signal was cancelled failed because of it,
+// whatever the transport returned for it.
+func aborted(ctx *core.Context) bool {
+	return ctx.Ctrl != nil && ctx.Ctrl.Signal != nil && ctx.Ctrl.Signal.Err() != nil
 }

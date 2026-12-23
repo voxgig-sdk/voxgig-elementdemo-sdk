@@ -1,10 +1,14 @@
 
-import { cmp, each, Content, canonToType, canonKey, canonScalarKey, entityIdField, safeVarName, exampleVarName, entityOps, listMatchArg, matchExampleItems, litString, requestExampleItems, fact } from '@voxgig/sdkgen'
+import { cmp, each, Content, canonToType, canonKey, canonScalarKey, entityIdField, safeVarName, exampleVarName, entityOps, listMatchArg, matchExampleItems, litString, requestExampleItems, fact, entityListVar, entitySlots, ReadmeEntityFiles } from '@voxgig/sdkgen'
 
 import {
   KIT,
   getModelPath,
 } from '@voxgig/apidef'
+
+import { fileLang } from './fileexample_py'
+
+import { LANG } from './Language_py'
 
 
 function pyLit(type: any, placeholder: string = 'example'): string {
@@ -14,7 +18,7 @@ function pyLit(type: any, placeholder: string = 'example'): string {
   if ('BOOLEAN' === k) return 'True'
   if ('ARRAY' === k) return '[]'
   if ('OBJECT' === k) return '{}'
-  return litString('py', placeholder)
+  return litString(LANG, placeholder)
 }
 
 
@@ -41,6 +45,9 @@ const ReadmeEntity = cmp(function ReadmeEntity(props: any) {
     return
   }
 
+  // The README shows one entity's files: the first that has a slot.
+  const filer = publishedEntities.find((e: any) => 0 < entitySlots(e).length)
+
   Content(`
 
 ## Entities
@@ -54,7 +61,7 @@ const ReadmeEntity = cmp(function ReadmeEntity(props: any) {
     const idF = entityIdField(entity)
     // Sanitise the local variable name — an entity whose lowercased name is a
     // Python keyword (e.g. `class`) would otherwise emit uncompilable code.
-    const eVar = exampleVarName(entity.name, 'py')
+    const eVar = exampleVarName(entity.name, LANG)
 
     Content(`
 ### ${entity.Name}
@@ -98,7 +105,7 @@ const ReadmeEntity = cmp(function ReadmeEntity(props: any) {
 
       each(fields, (field: any) => {
         const desc = fact(model.main[KIT], 'field')[entity.name]?.[field.n]?.desc.cell ?? ''
-        Content(`| \`${field.n}\` | \`${canonToType(field.t, 'py').replace(/\|/g, '\\|')}\` | ${desc} |
+        Content(`| \`${field.n}\` | \`${canonToType(field.t, LANG).replace(/\|/g, '\\|')}\` | ${desc} |
 `)
       })
 
@@ -115,7 +122,7 @@ const ReadmeEntity = cmp(function ReadmeEntity(props: any) {
           (a.name === idF ? 0 : 1) - (b.name === idF ? 0 : 1))
       const loadArg = 0 < loadItems.length
         ? `{${loadItems.map((it: any) =>
-          `${litString('py', it.name)}: ${pyLit(it.type,
+          `${litString(LANG, it.name)}: ${pyLit(it.type,
             it.name === idF ? entity.name + '_id' : it.name)}`).join(', ')}}`
         : ''
       Content(`#### Example: Load
@@ -131,7 +138,7 @@ ${eVar} = client.${entity.Name}().load(${loadArg})
       Content(`#### Example: List
 
 \`\`\`python
-${eVar}s = client.${entity.Name}().list(${listMatchArg('py', entity)})
+${entityListVar(eVar, LANG)} = client.${entity.Name}().list(${listMatchArg(LANG, entity)})
 \`\`\`
 
 `)
@@ -151,13 +158,17 @@ ${eVar}s = client.${entity.Name}().list(${listMatchArg('py', entity)})
 ${eVar} = client.${entity.Name}().create({
 `)
       createItems.map((it: any) => {
-        Content(`    ${litString('py', it.name)}: ${pyLit(it.type, 'example_' + it.name)},  # ${canonToType(it.type, 'py')}
+        Content(`    ${litString(LANG, it.name)}: ${pyLit(it.type, 'example_' + it.name)},  # ${canonToType(it.type, LANG)}
 `)
       })
       Content(`})
 \`\`\`
 
 `)
+    }
+
+    if (entity === filer) {
+      ReadmeEntityFiles({ target, entity, lang: fileLang(model, entity, target) })
     }
   })
 })

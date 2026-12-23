@@ -13,6 +13,7 @@ declare class MetricsFeature extends BaseFeature {
     PreDone(this: any, ctx: any): void;
     PreUnexpected(this: any, ctx: any): void;
     _record(this: any, ctx: any, ok: boolean): void;
+    _counters(this: any, ctx: any, m: any): any;
     _bump(this: any, bucket: any, ok: boolean, dur: number): void;
     _now(this: any): number;
 }

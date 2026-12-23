@@ -34,7 +34,7 @@ var __importStar = (this && this.__importStar) || (function () {
     };
 })();
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.SDK = exports.ElementdemoSDK = exports.ElementdemoEntityBase = exports.BaseFeature = exports.sekreto = exports.config = exports.stdutil = void 0;
+exports.SDK = exports.binary = exports.ElementdemoSDK = exports.ElementdemoEntityBase = exports.BinarySource = exports.BaseFeature = exports.sekreto = exports.config = exports.stdutil = void 0;
 const ElementEntity_1 = require("./entity/ElementEntity");
 const GroupEntity_1 = require("./entity/GroupEntity");
 const IsotopeEntity_1 = require("./entity/IsotopeEntity");
@@ -46,8 +46,13 @@ const ElementdemoEntityBase_1 = require("./ElementdemoEntityBase");
 Object.defineProperty(exports, "ElementdemoEntityBase", { enumerable: true, get: function () { return ElementdemoEntityBase_1.ElementdemoEntityBase; } });
 const Utility_1 = require("./utility/Utility");
 const ResultBodyUtility_1 = require("./utility/ResultBodyUtility");
+const MediaUtility_1 = require("./utility/MediaUtility");
 const MakeRequestUtility_1 = require("./utility/MakeRequestUtility");
-const PrepareMethodUtility_1 = require("./utility/PrepareMethodUtility");
+const OptionUtility_1 = require("./utility/OptionUtility");
+const ParamUtility_1 = require("./utility/ParamUtility");
+const BinaryUtility_1 = require("./utility/BinaryUtility");
+Object.defineProperty(exports, "BinarySource", { enumerable: true, get: function () { return BinaryUtility_1.BinarySource; } });
+Object.defineProperty(exports, "binary", { enumerable: true, get: function () { return BinaryUtility_1.binary; } });
 const BaseFeature_1 = require("./feature/base/BaseFeature");
 Object.defineProperty(exports, "BaseFeature", { enumerable: true, get: function () { return BaseFeature_1.BaseFeature; } });
 const sekreto = __importStar(require("./feature/secrets/sekreto"));
@@ -61,6 +66,8 @@ class ElementdemoSDK {
     _features;
     _rootctx;
     _secrets;
+    // Builds the file sources a binary field or a raw body takes.
+    binary = (0, BinaryUtility_1.makeBinary)(this);
     constructor(options) {
         this._rootctx = this._utility.makeContext({
             client: this,
@@ -75,9 +82,8 @@ class ElementdemoSDK {
                 value: this[key], enumerable: false, writable: true, configurable: true
             });
         }
-        const struct = this._utility.struct;
-        const getpath = struct.getpath;
-        if (true === getpath(this._options.feature, 'test.active')) {
+        const rootctx = this._rootctx;
+        if (true === (0, OptionUtility_1.featureOption)(rootctx, 'test', 'active')) {
             this._mode = 'test';
         }
         this._rootctx.options = this._options;
@@ -89,26 +95,38 @@ class ElementdemoSDK {
         // the `test` feature installs the base mock transport and the features
         // whose model declares `transport: 'wrap'` wrap whatever is current,
         // so `test` must be added before them to sit at the base of the chain.
-        const extend = this._options.extend || [];
-        const featureorder = getpath(this._options, '__derived__.featureorder') || [];
+        const extend = (0, OptionUtility_1.option)(rootctx, OptionUtility_1.OPTION.extend) || [];
+        const featureorder = (0, OptionUtility_1.option)(rootctx, OptionUtility_1.DERIVED.featureorder) || [];
+        const placed = new Set();
         for (const fname of featureorder) {
-            const fopts = this._options.feature[fname] || {};
-            if (fopts.active) {
+            if ((0, OptionUtility_1.featureOption)(rootctx, fname, 'active')) {
                 // An active name with no generated class is legal when an
                 // extend-supplied instance carries that name (station's adopt
-                // path): the instance is added below, positioned by its own
-                // __after__ entry, so skip it here rather than fail construction.
-                if (!this._rootctx.config.hasFeature(fname) &&
-                    extend.some((f) => fname === f.name)) {
+                // path): the instance takes the slot the order gives its name.
+                const carried = this._rootctx.config.hasFeature(fname) ? undefined :
+                    extend.find((f) => fname === f.name);
+                if (null != carried) {
+                    placed.add(carried);
+                    featureAdd(this._rootctx, carried);
                     continue;
                 }
                 featureAdd(this._rootctx, this._rootctx.config.makeFeature(fname));
             }
         }
+        // An extend feature is active by its option, else by its own flag.
         for (let f of extend) {
-            featureAdd(this._rootctx, f);
+            const fa = (0, OptionUtility_1.featureOption)(rootctx, f.name, 'active');
+            if (!placed.has(f) && (true === fa || (null == fa && true === f.active))) {
+                featureAdd(this._rootctx, f);
+            }
         }
-        for (let f of this._features) {
+        // A signer wraps the base transport wherever it sits in the order: it
+        // inits after the last base feature and before every wrapping one.
+        const role = (f) => this._rootctx.config.feature[f.name]?.transport;
+        const rest = this._features.filter((f) => 'sign' !== role(f));
+        const at = rest.map(role).lastIndexOf('base') + 1;
+        const signers = this._features.filter((f) => 'sign' === role(f));
+        for (let f of [...rest.slice(0, at), ...signers, ...rest.slice(at)]) {
             featureInit(this._rootctx, f);
         }
         const featureHook = this._utility.featureHook;
@@ -133,19 +151,19 @@ class ElementdemoSDK {
             opname: 'prepare',
             ctrl: fetchargs.ctrl || {},
         }, this._rootctx);
-        const options = this._options;
         const method = String(fetchargs.method || 'GET').toUpperCase();
-        if (!(0, PrepareMethodUtility_1.allowed)(options.allow.method, method)) {
+        if (!(0, OptionUtility_1.allows)((0, OptionUtility_1.option)(ctx, OptionUtility_1.DERIVED.allowmethod), method)) {
             return ctx.error('spec_method_allow', 'Method "' + method +
-                '" not allowed by SDK option allow.method value: "' + options.allow.method + '"');
+                '" not allowed by SDK option ' + OptionUtility_1.OPTION['allow.method'].path + ' value: "' +
+                (0, OptionUtility_1.option)(ctx, OptionUtility_1.OPTION['allow.method']) + '"');
         }
         const spec = {
-            base: options.base,
-            prefix: options.prefix,
-            suffix: options.suffix,
+            base: (0, OptionUtility_1.option)(ctx, OptionUtility_1.OPTION.base),
+            prefix: (0, OptionUtility_1.option)(ctx, OptionUtility_1.OPTION['path.prefix']),
+            suffix: (0, OptionUtility_1.option)(ctx, OptionUtility_1.OPTION['path.suffix']),
             path: fetchargs.path || '',
             method,
-            params: fetchargs.params || {},
+            params: (0, ParamUtility_1.directParams)(ctx, fetchargs.path, fetchargs.params),
             query: fetchargs.query || {},
             headers: prepareHeaders(ctx),
             body: fetchargs.body,
@@ -182,11 +200,12 @@ class ElementdemoSDK {
     // Blocking it means denying BOTH the 'direct' and 'graphql' tokens, since
     // either one reaches the same endpoint.
     async direct(fetchargs) {
-        if (!(0, PrepareMethodUtility_1.allowed)(this._options.allow.op, 'direct')) {
+        if (!(0, OptionUtility_1.allows)((0, OptionUtility_1.option)(this._rootctx, OptionUtility_1.DERIVED.allowop), 'direct')) {
             return {
                 ok: false,
                 err: new Error('ElementdemoSDK: direct: operation not allowed by' +
-                    ' SDK option allow.op value: "' + this._options.allow.op + '"'),
+                    ' SDK option ' + OptionUtility_1.OPTION['allow.op'].path + ' value: "' +
+                    (0, OptionUtility_1.option)(this._rootctx, OptionUtility_1.OPTION['allow.op']) + '"'),
             };
         }
         return this._rawRequest(fetchargs);
@@ -223,14 +242,11 @@ class ElementdemoSDK {
             // zero content-length must skip JSON parsing — fetched.json() would
             // throw `Unexpected end of JSON input` on an empty body.
             const headers = fetched.headers;
-            const contentLength = headers && 'function' === typeof headers.get
-                ? headers.get('content-length')
-                : (headers || {})['content-length'];
-            const noBody = 204 === status || 304 === status || '0' === String(contentLength);
+            const empty = (0, ResultBodyUtility_1.noBody)(status, headers);
             let json = undefined;
+            let text = empty ? '' : undefined;
             let err = undefined;
-            if (!noBody) {
-                let text = undefined;
+            if (!empty) {
                 try {
                     const raw = fetched;
                     if ('function' === typeof raw.text) {
@@ -245,18 +261,23 @@ class ElementdemoSDK {
                     if ('SyntaxError' !== parseErr?.name) {
                         throw parseErr;
                     }
+                    text = text ?? parseErr.text;
                     err = (0, ResultBodyUtility_1.unreadableBody)(ctx, {
-                        status, headers, text: text ?? parseErr.text, sent: fetchdef.headers,
+                        status, headers, text, sent: fetchdef.headers,
                         failed: 200 <= status && status < 300 ? undefined :
                             ctx.error('request_status', 'request: ' + status + ': ' + fetched.statusText),
                     });
                 }
             }
+            // Bytes are not text: decoding them would invent characters.
+            const verbatim = 'string' === typeof text &&
+                !(0, MediaUtility_1.isBinaryResponse)(undefined, (0, MediaUtility_1.headerValue)(headers, 'content-type'));
             return {
                 ok: null == err && status >= 200 && status < 300,
                 status,
                 headers: fetched.headers,
                 data: json,
+                ...(verbatim ? { text } : {}),
                 ...(null == err ? {} : { err: utility.clean(ctx, err) }),
             };
         }
@@ -265,12 +286,12 @@ class ElementdemoSDK {
         }
     }
     async graphql(query, variables, ctrl) {
-        const options = this._options;
-        if (!(0, PrepareMethodUtility_1.allowed)(options.allow.op, 'graphql')) {
+        if (!(0, OptionUtility_1.allows)((0, OptionUtility_1.option)(this._rootctx, OptionUtility_1.DERIVED.allowop), 'graphql')) {
             return {
                 ok: false,
                 err: new Error('ElementdemoSDK: graphql: operation not allowed by' +
-                    ' SDK option allow.op value: "' + options.allow.op + '"'),
+                    ' SDK option ' + OptionUtility_1.OPTION['allow.op'].path + ' value: "' +
+                    (0, OptionUtility_1.option)(this._rootctx, OptionUtility_1.OPTION['allow.op']) + '"'),
             };
         }
         const res = await this._rawRequest({
@@ -290,34 +311,37 @@ class ElementdemoSDK {
             const err = new Error('ElementdemoSDK: graphql: ' +
                 (first.message || 'graphql error'));
             err.graphql = errors;
-            return { ok: false, status: res.status, headers: res.headers, err, data: res.data };
+            return {
+                ok: false, status: res.status, headers: res.headers, err, data: res.data,
+                ...(null == res.text ? {} : { text: res.text }),
+            };
         }
         return res;
     }
     // Entity access: `client.Element().list()` / `client.Element().load({ id })`.
-    // The argument is the entity OPTIONS object (passed to the entity
-    // constructor as entopts), not initial entity data.
+    // The argument holds the entity option `active` and, under any other
+    // name, the match the entity starts with: a parent path parameter.
     Element(entopts) {
         const self = this;
         return new ElementEntity_1.ElementEntity(self, entopts);
     }
     // Entity access: `client.Group().list()` / `client.Group().load({ id })`.
-    // The argument is the entity OPTIONS object (passed to the entity
-    // constructor as entopts), not initial entity data.
+    // The argument holds the entity option `active` and, under any other
+    // name, the match the entity starts with: a parent path parameter.
     Group(entopts) {
         const self = this;
         return new GroupEntity_1.GroupEntity(self, entopts);
     }
     // Entity access: `client.Isotope().list()` / `client.Isotope().load({ id })`.
-    // The argument is the entity OPTIONS object (passed to the entity
-    // constructor as entopts), not initial entity data.
+    // The argument holds the entity option `active` and, under any other
+    // name, the match the entity starts with: a parent path parameter.
     Isotope(entopts) {
         const self = this;
         return new IsotopeEntity_1.IsotopeEntity(self, entopts);
     }
     // Entity access: `client.Series().list()` / `client.Series().load({ id })`.
-    // The argument is the entity OPTIONS object (passed to the entity
-    // constructor as entopts), not initial entity data.
+    // The argument holds the entity option `active` and, under any other
+    // name, the match the entity starts with: a parent path parameter.
     Series(entopts) {
         const self = this;
         return new SeriesEntity_1.SeriesEntity(self, entopts);
@@ -328,10 +352,14 @@ class ElementdemoSDK {
         const getdef = struct.getdef;
         const clone = struct.clone;
         const setprop = struct.setprop;
+        const isnode = struct.isnode;
         const sdkopts = getdef(clone(sdkoptsarg), {});
         const testopts = getdef(clone(testoptsarg), {});
         setprop(testopts, 'active', true);
-        setpath(sdkopts, 'feature.test', testopts);
+        setpath(sdkopts, OptionUtility_1.OPTION.feature.path + '.test', isnode(testopts) ? {} : testopts);
+        for (const key of isnode(testopts) ? Object.keys(testopts) : []) {
+            setpath(sdkopts, (0, OptionUtility_1.featurePath)('test', key), testopts[key]);
+        }
         const testsdk = new ElementdemoSDK(sdkopts);
         testsdk._mode = 'test';
         return testsdk;

@@ -39,7 +39,8 @@ final class MakeUrl {
 
     // A route ending in a slash keeps it, as defined or as passed to direct(), for
     // Django, and a host with no path takes /, or luasocket reads a query as the host.
-    Object orig = ctx.point == null ? null : Struct.getprop(ctx.point, "orig", null);
+    // A followed link keeps its own ending, whatever the route's.
+    Object orig = spec.followed || ctx.point == null ? null : Struct.getprop(ctx.point, "orig", null);
     boolean slashed = (orig instanceof String && ((String) orig).endsWith("/")) ||
         (spec.path != null && spec.path.endsWith("/"));
     if (slashed && (spec.suffix == null || spec.suffix.isEmpty()) && !url.endsWith("/")) {
@@ -92,8 +93,10 @@ final class MakeUrl {
       String key = item.get(0) instanceof String ? (String) item.get(0) : "";
       Object val = item.get(1);
       if (val != null) {
-        url += qsep + Struct.escurl(key) + "=" + Struct.escurl(Struct.stringify(val));
-        qsep = "&";
+        for (String pair : queryPairs(ctx, key, val)) {
+          url += qsep + pair;
+          qsep = "&";
+        }
         if (!authquery.contains(key)) {
           resmatch.put(key, val);
         }
@@ -103,5 +106,59 @@ final class MakeUrl {
     result.resmatch = resmatch;
 
     return url;
+  }
+
+  private static final Map<String, String> QUERY_DELIMITER =
+      Map.of("spaceDelimited", "%20", "pipeDelimited", "%7C", "tabDelimited", "%09");
+
+  private static String escQuery(Object val) {
+    return Struct.escurl(Struct.stringify(val));
+  }
+
+  // A query value as its parameter's style and explode send it, where OpenAPI's
+  // default is form and exploded. An empty list or map sends nothing.
+  @SuppressWarnings("unchecked")
+  private static List<String> queryPairs(Context ctx, String key, Object val) {
+    boolean isList = Struct.islist(val);
+    boolean isMap = Struct.ismap(val);
+    List<String> pairs = new ArrayList<>();
+    if (!isList && !isMap) {
+      pairs.add(escQuery(key) + "=" + escQuery(val));
+      return pairs;
+    }
+    Object arg = null;
+    Object ql = null == ctx.point ? null : Struct.getpath(ctx.point, List.of("args", "query"));
+    if (ql instanceof List) {
+      for (String field : List.of("orig", "name")) {
+        for (Object qd : (List<Object>) ql) {
+          if (null == arg && key.equals(Struct.getprop(qd, field))) {
+            arg = qd;
+          }
+        }
+      }
+    }
+    Object style = Struct.getprop(arg, "style");
+    String styleName = style instanceof String ? (String) style : "form";
+    Object flag = Struct.getprop(arg, "explode");
+    boolean explode = flag instanceof Boolean ? (Boolean) flag : "form".equals(styleName);
+    List<String> parts = new ArrayList<>();
+    for (List<Object> item : Struct.items(val)) {
+      String k = item.get(0) instanceof String ? (String) item.get(0) : "";
+      Object v = item.get(1);
+      if (isMap && "deepObject".equals(styleName)) {
+        pairs.add(escQuery(key + "[" + k + "]") + "=" + escQuery(v));
+      } else if (explode) {
+        pairs.add(escQuery(isList ? key : k) + "=" + escQuery(v));
+      } else if (isList) {
+        parts.add(escQuery(v));
+      } else {
+        parts.add(escQuery(k));
+        parts.add(escQuery(v));
+      }
+    }
+    if (!parts.isEmpty()) {
+      pairs.add(escQuery(key) + "=" + String.join(QUERY_DELIMITER.getOrDefault(styleName, ","), parts));
+    }
+    return pairs;
   }
 }

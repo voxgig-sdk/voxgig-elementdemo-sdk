@@ -1,5 +1,7 @@
 # Elementdemo SDK utility registration
 
+from __future__ import annotations
+
 from elementdemo_sdk.core.utility_type import ElementdemoUtility
 
 from elementdemo_sdk.utility.clean import clean_util, clean_add_util, clean_secret_util
@@ -32,9 +34,10 @@ from elementdemo_sdk.utility.result_body import result_body_util
 from elementdemo_sdk.utility.result_headers import result_headers_util
 from elementdemo_sdk.utility.transform_request import transform_request_util
 from elementdemo_sdk.utility.transform_response import transform_response_util
+from elementdemo_sdk.utility.codec import CODEC
 
 
-def register_all(u):
+def register_all(u: ElementdemoUtility) -> None:
     u.clean = clean_util
     u.clean_add = clean_add_util
     u.clean_secret = clean_secret_util
@@ -69,6 +72,8 @@ def register_all(u):
     u.result_headers = result_headers_util
     u.transform_request = transform_request_util
     u.transform_response = transform_response_util
+    u.codec = CODEC
+    u.multipart_boundary = CODEC.get("multipart_boundary")
 
 
 ElementdemoUtility._registrar = register_all

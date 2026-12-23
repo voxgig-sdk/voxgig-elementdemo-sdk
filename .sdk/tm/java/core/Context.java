@@ -23,7 +23,13 @@ public class Context {
   public Map<String, Object> point;
   public Map<String, Object> config;
   public Map<String, Object> entopts;
+  // A context built by hand sets it, so Java cannot close it: the root
+  // context's is a copy, and neither a write nor a new map reaches a request.
   public Map<String, Object> options;
+  // The option table make-options builds; read it through utility/Option.
+  public Object[] optable;
+  // The clean registry, beside the options rather than in them.
+  public Map<String, Object> cleancfg;
   public Map<String, Operation> opmap;
   public Response response;
   public Result result;
@@ -32,6 +38,10 @@ public class Context {
   public Map<String, Object> reqdata;
   public Map<String, Object> match;
   public Map<String, Object> reqmatch;
+  // The values of the point's binary fields, lifted out of reqdata.
+  public Map<String, Object> sources;
+  // A binary handle's transfer: the control's own record, counted in place.
+  public Map<String, Object> transfer;
   public Entity entity;
   public Map<String, Object> shared;
 
@@ -56,11 +66,12 @@ public class Context {
       this.utility = basectx.utility;
     }
 
-    // Ctrl
-    this.ctrl = new Control();
+    // A control or meta is made only where the base's is not taken: an
+    // entity's context, made for every listed record, takes both.
     Object cv = Helpers.getCtxProp(ctxmap, "ctrl");
     if (cv != null) {
       if (cv instanceof Map) {
+        this.ctrl = new Control();
         Map<String, Object> cm = (Map<String, Object>) cv;
         Object t = cm.get("throw");
         if (t instanceof Boolean) {
@@ -74,28 +85,58 @@ public class Context {
         if (a instanceof String) {
           this.ctrl.actor = (String) a;
         }
+        Object acc = cm.get("accept");
+        if (acc instanceof String) {
+          this.ctrl.accept = (String) acc;
+        }
+        Object h = cm.get("headers");
+        if (h instanceof Map) {
+          this.ctrl.headers = (Map<String, Object>) h;
+        }
         Object p = cm.get("paging");
         if (p instanceof Map) {
           this.ctrl.paging = (Map<String, Object>) p;
         }
+        Object tr = cm.get("transfer");
+        if (tr instanceof Map) {
+          this.ctrl.transfer = (Map<String, Object>) tr;
+        }
+        Object pg = cm.get("progress");
+        if (pg instanceof java.util.function.Consumer) {
+          this.ctrl.progress = (java.util.function.Consumer<Map<String, Object>>) pg;
+        }
+        Object s = cm.get("signal");
+        if (s instanceof java.util.concurrent.Future) {
+          this.ctrl.signal = (java.util.concurrent.Future<?>) s;
+        }
       }
       else if (cv instanceof Control) {
         this.ctrl = (Control) cv;
+      }
+      else {
+        this.ctrl = new Control();
       }
     }
     else if (basectx != null && basectx.ctrl != null
         && Helpers.getCtxProp(ctxmap, "opname") == null) {
       this.ctrl = basectx.ctrl;
     }
+    else {
+      this.ctrl = new Control();
+    }
+
+    this.transfer = this.ctrl.transfer;
 
     // Meta
-    this.meta = new LinkedHashMap<>();
     Object m = Helpers.getCtxProp(ctxmap, "meta");
     if (m instanceof Map) {
       this.meta = (Map<String, Object>) m;
     }
     else if (basectx != null && basectx.meta != null) {
       this.meta = basectx.meta;
+    }
+    else {
+      this.meta = new LinkedHashMap<>();
     }
 
     // Config
@@ -123,6 +164,20 @@ public class Context {
     }
     if (this.options == null && basectx != null) {
       this.options = basectx.options;
+    }
+    Object ot = Helpers.getCtxProp(ctxmap, "optable");
+    if (ot instanceof Object[]) {
+      this.optable = (Object[]) ot;
+    }
+    if (this.optable == null && basectx != null) {
+      this.optable = basectx.optable;
+    }
+    Object cc = Helpers.getCtxProp(ctxmap, "cleancfg");
+    if (cc instanceof Map) {
+      this.cleancfg = (Map<String, Object>) cc;
+    }
+    if (this.cleancfg == null && basectx != null) {
+      this.cleancfg = basectx.cleancfg;
     }
 
     // Entity

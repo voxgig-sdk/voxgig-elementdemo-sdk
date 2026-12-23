@@ -16,11 +16,13 @@ import type {
 
 import type {
   Group,
+  GroupMatch,
   GroupLoadMatch,
   GroupListMatch,
 } from '../ElementdemoTypes'
 
-class GroupEntity extends ElementdemoEntityBase<Group> {
+
+class GroupEntity extends ElementdemoEntityBase<Group, GroupMatch> {
 
   constructor(client: ElementdemoSDK, entopts: any) {
     super(client, entopts)
@@ -33,6 +35,8 @@ class GroupEntity extends ElementdemoEntityBase<Group> {
   make(this: GroupEntity) {
     return new GroupEntity(this._client, this.entopts())
   }
+
+
 
 
 
@@ -54,6 +58,7 @@ class GroupEntity extends ElementdemoEntityBase<Group> {
     } = utility
 
     let fres: Promise<any> | undefined = undefined
+    let predone = false
 
     let ctx: Context = makeContext({
       opname: 'load',
@@ -114,6 +119,7 @@ class GroupEntity extends ElementdemoEntityBase<Group> {
       }
 
 
+      predone = true
 
       fres = featureHook(ctx, 'PreDone')
       if (fres instanceof Promise) { await fres }
@@ -157,6 +163,12 @@ class GroupEntity extends ElementdemoEntityBase<Group> {
         return undefined as any
       }
     }
+    finally {
+      // A refusal, a failed step or a throw left before PreDone.
+      if (!predone) {
+        await this._lateDone(ctx)
+      }
+    }
   }
 
 
@@ -179,6 +191,7 @@ class GroupEntity extends ElementdemoEntityBase<Group> {
     } = utility
 
     let fres: Promise<any> | undefined = undefined
+    let predone = false
 
     let ctx: Context = makeContext({
       opname: 'list',
@@ -239,6 +252,7 @@ class GroupEntity extends ElementdemoEntityBase<Group> {
       }
 
 
+      predone = true
 
       fres = featureHook(ctx, 'PreDone')
       if (fres instanceof Promise) { await fres }
@@ -274,6 +288,12 @@ class GroupEntity extends ElementdemoEntityBase<Group> {
         // Off-happy-path (throw disabled): typed as any so the method's
         // Promise<GroupEntity[]> return stays clean under strict null checks.
         return undefined as any
+      }
+    }
+    finally {
+      // A refusal, a failed step or a throw left before PreDone.
+      if (!predone) {
+        await this._lateDone(ctx)
       }
     }
   }

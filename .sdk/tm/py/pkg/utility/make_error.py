@@ -1,13 +1,17 @@
 # Elementdemo SDK utility: make_error
 
 from __future__ import annotations
+from typing import TYPE_CHECKING, Any
 from projectname_sdk.core.operation import ElementdemoOperation
 from projectname_sdk.core.result import ElementdemoResult
 from projectname_sdk.core.control import ElementdemoControl
 from projectname_sdk.core.error import ElementdemoError
 
+if TYPE_CHECKING:
+    from projectname_sdk.core.context import ElementdemoContext
 
-def make_error_util(ctx, err):
+
+def make_error_util(ctx: ElementdemoContext | None, err: Any) -> Any:
     if ctx is None:
         from projectname_sdk.core.context import ElementdemoContext
         ctx = ElementdemoContext({}, None)
@@ -53,6 +57,9 @@ def make_error_util(ctx, err):
     # the error itself is cleaned in place; result and spec are cleaned
     # COPIES, so masking them cannot mask the pipeline's own objects.
     ctx.utility.clean(ctx, sdk_err)
+    # A failed download's resume token travels with its own error.
+    if isinstance(getattr(err, "resume", None), dict):
+        sdk_err.resume = ctx.utility.clean(ctx, err.resume)
     sdk_err.result = ctx.utility.clean(ctx, result)
     sdk_err.spec = ctx.utility.clean(ctx, spec)
 

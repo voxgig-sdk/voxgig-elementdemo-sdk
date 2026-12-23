@@ -6,7 +6,13 @@ import java.util.List;
 import java.util.Map;
 import java.util.function.Supplier;
 
+import voxgig.elementdemosdk.utility.Option;
 import voxgig.elementdemosdk.utility.struct.Struct;
+
+import static voxgig.elementdemosdk.utility.Option.DERIVED;
+import static voxgig.elementdemosdk.utility.Option.OPTION;
+import static voxgig.elementdemosdk.utility.Option.featureOption;
+import static voxgig.elementdemosdk.utility.Option.option;
 
 /**
  * Shared client runtime for the Elementdemo SDK. The generated
@@ -20,7 +26,28 @@ public abstract class SdkClient {
   public String mode = "live";
   public List<Feature> features = new ArrayList<>();
 
-  protected Map<String, Object> options;
+  // Builds the file sources a binary field or a raw body takes.
+  public final BinarySources binary = new BinarySources(this);
+
+  // The active binary feature, set by its init; every handle call is its.
+  private BinaryDelegate binaryFeature;
+
+  public BinaryDelegate binaryFeature() {
+    return this.binaryFeature;
+  }
+
+  public void binaryFeature(BinaryDelegate feature) {
+    this.binaryFeature = feature;
+  }
+
+  // Signs a redirect hop the transport follows; set by a signing feature.
+  public interface Signer {
+    Map<String, Object> sign(Context ctx, String url, Map<String, Object> fetchdef);
+  }
+
+  public Signer signer;
+
+  private final Map<String, Object> options;
   protected Utility utility;
   protected Context rootctx;
 
@@ -44,59 +71,96 @@ public abstract class SdkClient {
 
     this.options = this.utility.makeOptions.apply(this.rootctx);
 
-    if (Boolean.TRUE.equals(Struct.getpath(this.options,
-        List.of("feature", "test", "active")))) {
+    Context rootctx = this.rootctx;
+
+    if (Boolean.TRUE.equals(featureOption(rootctx, "test", "active"))) {
       this.mode = "test";
     }
 
-    this.rootctx.options = this.options;
+    // A copy, as the context is the caller's to reach: the client reads its
+    // table, and options() copies the map the table was read from.
+    this.rootctx.options = (Map<String, Object>) Struct.clone(this.options);
 
     // Add features in the resolved order (makeOptions puts an explicit list
     // order first, else defaults to test-first). Ordering matters: the `test`
     // feature installs the base mock transport and the features whose model
     // declares `transport: 'wrap'` wrap whatever is current, so `test`
     // must be added before them to sit at the base of the chain.
-    Map<String, Object> featureOpts =
-        Helpers.toMapAny(Struct.getprop(this.options, "feature"));
-    if (featureOpts == null) {
-      featureOpts = new java.util.LinkedHashMap<>();
+    List<Feature> extend = new ArrayList<>();
+    Object extendRaw = option(rootctx, OPTION.get("extend"));
+    if (extendRaw instanceof List) {
+      for (Object f : (List<Object>) extendRaw) {
+        if (f instanceof Feature) {
+          extend.add((Feature) f);
+        }
+      }
     }
-    Object featureOrderRaw =
-        Struct.getpath(this.options, List.of("__derived__", "featureorder"));
+    List<Feature> placed = new ArrayList<>();
+    Object featureOrderRaw = option(rootctx, DERIVED.featureorder);
     if (featureOrderRaw instanceof List) {
       for (Object fnameObj : (List<Object>) featureOrderRaw) {
         String fname = fnameObj instanceof String ? (String) fnameObj : null;
-        Map<String, Object> fopts =
-            Helpers.toMapAny(Struct.getprop(featureOpts, fname));
-        if (fname != null && fopts != null
-            && Boolean.TRUE.equals(fopts.get("active"))) {
-          Feature f = Config.makeFeature(fname);
-          if (f != null) {
-            this.utility.featureAdd.apply(this.rootctx, f);
+        if (fname == null || !Boolean.TRUE.equals(featureOption(rootctx, fname, "active"))) {
+          continue;
+        }
+        Feature f = Config.makeFeature(fname);
+        // An active name with no generated class is legal when an
+        // extend-supplied instance carries that name (station's adopt
+        // path): the instance takes the slot the order gives its name.
+        Feature carried = null;
+        if (f == null || !fname.equals(f.getName())) {
+          for (Feature ef : extend) {
+            if (fname.equals(ef.getName())) {
+              carried = ef;
+              break;
+            }
           }
         }
-      }
-    }
-
-    // Add extension features.
-    Object extend = Struct.getprop(this.options, "extend");
-    if (extend instanceof List) {
-      for (Object f : (List<Object>) extend) {
-        if (f instanceof Feature) {
-          this.utility.featureAdd.apply(this.rootctx, (Feature) f);
+        if (carried != null) {
+          placed.add(carried);
+          this.utility.featureAdd.apply(this.rootctx, carried);
+        }
+        else if (f != null) {
+          this.utility.featureAdd.apply(this.rootctx, f);
         }
       }
     }
 
-    // Initialize features.
-    for (Feature f : new ArrayList<>(this.features)) {
+    // An extend feature is active by its option, else by its own flag.
+    for (Feature f : extend) {
+      Object fa = featureOption(rootctx, f.getName(), "active");
+      boolean on = fa instanceof Boolean ? (Boolean) fa : f.getActive();
+      if (placed.stream().noneMatch(p -> p == f) && on) {
+        this.utility.featureAdd.apply(this.rootctx, f);
+      }
+    }
+
+    // A signer wraps the base transport wherever it sits in the order: it
+    // inits after the last base feature and before every wrapping one.
+    List<Feature> rest = new ArrayList<>();
+    List<Feature> signers = new ArrayList<>();
+    for (Feature f : this.features) {
+      ("sign".equals(transportRole(config, f)) ? signers : rest).add(f);
+    }
+    int at = 0;
+    for (int i = 0; i < rest.size(); i++) {
+      if ("base".equals(transportRole(config, rest.get(i)))) {
+        at = i + 1;
+      }
+    }
+    rest.addAll(at, signers);
+    for (Feature f : rest) {
       this.utility.featureInit.apply(this.rootctx, f);
     }
 
     this.utility.featureHook.apply(this.rootctx, "PostConstruct");
   }
 
-  public Map<String, Object> optionsMap() {
+  private static Object transportRole(Map<String, Object> config, Feature f) {
+    return Struct.getpath(config, List.of("feature", f.getName(), "transport"));
+  }
+
+  public Map<String, Object> options() {
     Object out = Struct.clone(this.options);
     if (out instanceof Map) {
       return (Map<String, Object>) out;
@@ -129,8 +193,6 @@ public abstract class SdkClient {
     ctxmap.put("ctrl", ctrl);
     Context ctx = utility.makeContext.apply(ctxmap, this.rootctx);
 
-    Map<String, Object> options = this.options;
-
     Object pathRaw = Struct.getprop(fetchargs, "path");
     String path = pathRaw instanceof String ? (String) pathRaw : "";
     Object methodRaw = Struct.getprop(fetchargs, "method");
@@ -140,17 +202,15 @@ public abstract class SdkClient {
     }
     method = method.toUpperCase(java.util.Locale.ROOT);
 
-    Object allowMethod = Struct.getpath(options, List.of("allow", "method"));
-    if (!Helpers.allowed(allowMethod, method)) {
+    if (!Option.allows(option(ctx, DERIVED.allowmethod), method)) {
+      String allowMethod = Option.allowText(option(ctx, OPTION.get("allow.method")));
       throw ctx.makeError("spec_method_allow",
-          "Method \"" + method + "\" not allowed by SDK option allow.method value: \""
-              + (allowMethod instanceof String ? allowMethod : "") + "\"");
+          "Method \"" + method + "\" not allowed by SDK option " + Option.path("allow.method")
+              + " value: \"" + allowMethod + "\"");
     }
 
-    Map<String, Object> params = Helpers.toMapAny(Struct.getprop(fetchargs, "params"));
-    if (params == null) {
-      params = new LinkedHashMap<>();
-    }
+    Map<String, Object> params =
+        utility.directParams.apply(ctx, path, Helpers.toMapAny(Struct.getprop(fetchargs, "params")));
     Map<String, Object> query = Helpers.toMapAny(Struct.getprop(fetchargs, "query"));
     if (query == null) {
       query = new LinkedHashMap<>();
@@ -158,9 +218,9 @@ public abstract class SdkClient {
 
     Map<String, Object> headers = utility.prepareHeaders.apply(ctx);
 
-    Object base = Struct.getprop(options, "base");
-    Object prefix = Struct.getprop(options, "prefix");
-    Object suffix = Struct.getprop(options, "suffix");
+    Object base = option(ctx, OPTION.get("base"));
+    Object prefix = option(ctx, OPTION.get("path.prefix"));
+    Object suffix = option(ctx, OPTION.get("path.suffix"));
 
     Map<String, Object> specmap = new LinkedHashMap<>();
     specmap.put("base", base instanceof String ? base : "");
@@ -208,17 +268,17 @@ public abstract class SdkClient {
 
   /** Is this raw-access op permitted by the SDK's allow.op option? */
   private boolean opAllowed(String op) {
-    return Helpers.allowed(Struct.getpath(this.options, List.of("allow", "op")), op);
+    return Option.allows(option(this.rootctx, DERIVED.allowop), op);
   }
 
   private Map<String, Object> opDenied(String op) {
-    Object allow = Struct.getpath(this.options, List.of("allow", "op"));
+    String allow = Option.allowText(option(this.rootctx, OPTION.get("allow.op")));
     Map<String, Object> out = new LinkedHashMap<>();
     out.put("ok", false);
     out.put("err", new SdkError(op + "_allow",
         "ElementdemoSDK: " + op + ": operation not allowed by"
-        + " SDK option allow.op value: \""
-        + (allow instanceof String ? allow : "") + "\"", null));
+        + " SDK option " + Option.path("allow.op") + " value: \""
+        + allow + "\"", null));
     return out;
   }
 
@@ -371,6 +431,12 @@ public abstract class SdkClient {
       out.put("status", status);
       out.put("headers", headers);
       out.put("data", jsonData);
+      // Bytes are not text: decoding them would invent characters.
+      Object text = noBody ? "" : Struct.getprop(fm, "body");
+      if (text instanceof String
+          && !Response.isBinaryResponse(null, Response.headerValue(headers, "content-type"))) {
+        out.put("text", text);
+      }
       if (bodyErr != null) {
         out.put("err", utility.clean.apply(ctx, bodyErr));
       }
@@ -395,7 +461,10 @@ public abstract class SdkClient {
         : (Map<String, Object>) Struct.clone(testopts);
     topts.put("active", true);
 
-    Struct.setpath(sopts, List.of("feature", "test"), topts);
+    Struct.setpath(sopts, Option.path("feature") + ".test", new LinkedHashMap<String, Object>());
+    for (Map.Entry<String, Object> e : topts.entrySet()) {
+      Struct.setpath(sopts, Option.featurePath("test", e.getKey()), e.getValue());
+    }
 
     return sopts;
   }

@@ -4,7 +4,8 @@ import * as Path from 'node:path'
 import {
   cmp, each, camelify, names,
   File, Content, Folder, Fragment, Line, FeatureHook, Slot,
-  opTypeName, entityClassName, entityCollection, tsTypeName,
+  opTypeName, entityClassName, entityCollection, entitySlots,
+  entitySession,
 } from '@voxgig/sdkgen'
 
 import {
@@ -13,6 +14,8 @@ import {
 } from '@voxgig/apidef'
 
 import { EntityOperation } from './EntityOperation_ts'
+
+import { tsMatchTypeName, tsTypeName } from './Language_ts'
 
 
 const Entity = cmp(function Entity(props: any) {
@@ -37,7 +40,9 @@ const Entity = cmp(function Entity(props: any) {
   // string stays entity.Name; only the TYPE reference is ever renamed.
   const dataType = tsTypeName(entity, entityColl)
 
-  const typeNames = [dataType]
+  const matchType = tsMatchTypeName(entity, entityColl)
+
+  const typeNames = [dataType, matchType]
   const opnamesAll = Object.keys(entity.op || {})
   ;['load', 'list', 'create', 'update', 'patch', 'remove'].forEach((opname: string) => {
     if (opnamesAll.includes(opname)) {
@@ -49,6 +54,19 @@ const Entity = cmp(function Entity(props: any) {
     `,\n} from '../${model.const.Name}Types'`
 
   const ff = Path.normalize(__dirname + '/../../../src/cmp/ts/fragment/')
+
+  // The entity's binary slots, by name; '' is its own bytes, reached with no name.
+  const slots = entitySlots(entity)
+  const session = entitySession(entity)
+  const slotDefs = Object.fromEntries(slots.map((slot: any) => [slot.name, {
+    action: slot.action,
+    ...(null == slot.read ? {} : { read: slot.read }),
+    ...(null == slot.write ? {} : { write: slot.write }),
+  }]))
+  const named = slots.map((slot: any) => slot.name).filter((name: string) => '' !== name)
+  const slotParam = 0 === named.length ? '' :
+    'slot' + (named.length < slots.length ? '?' : '') + ': ' +
+    named.map((name: string) => JSON.stringify(name)).join(' | ')
 
   Folder({ name: 'src/entity' }, () => {
 
@@ -72,10 +90,50 @@ const Entity = cmp(function Entity(props: any) {
           SdkName: model.const.Name,
           EntityName: entity.Name,
           EntityDataType: dataType,
+          EntityMatchType: matchType,
 
           EntyClass: cls,
 
           '#TypeImports': ({ indent }: any) => Content({ indent }, typeImport),
+
+          '#BinaryImport': ({ indent }: any) => 0 === slots.length ? undefined :
+            Content({ indent }, `import { BinaryHandle as ${model.const.Name}BinaryHandle } from '../utility/codec/HandleCodec'
+
+const BINARY_SLOTS = ${JSON.stringify(slotDefs, null, 2)}
+`),
+
+          '#BinarySlot': ({ indent }: any) => 0 === slots.length ? undefined :
+            Content({ indent }, `// An entity's bytes never enter its data: they are reached by slot.
+binary(${slotParam}): ${model.const.Name}BinaryHandle<${cls}> {
+  return new ${model.const.Name}BinaryHandle<${cls}>(this, BINARY_SLOTS${'' === slotParam ? '' : ', slot'})
+}
+`),
+
+          '#SessionDriver': ({ indent }: any) => null == session ? undefined :
+            Content({ indent }, `// An upload session: send() moves a whole source through the entity's own
+// operations, from the offset the server holds.
+send(source: any, opts?: any, ctrl?: any): Promise<${cls}> {
+  return this._binarySession().send(source, opts, ctrl)
+}
+
+// What resumes this session in another process: plain data, and a capability.
+token(): Record<string, any> {
+  return this._binarySession().token()
+}
+
+resume(token: any): ${cls} {
+  return this._binarySession().resume(token)
+}
+
+_binarySession(): any {
+  const feature = (this._client as any)?._binary
+  if (null == feature) {
+    throw this._entctx.error('binary_feature_inactive', 'Entity "${entity.name}" is an upload ' +
+      'session: send(), token() and resume() need the binary feature.')
+  }
+  return feature.session(this, ${JSON.stringify(session)})
+}
+`),
 
           '#Feature-Hook': ({ name, indent }: any) =>
             Content({ indent }, `

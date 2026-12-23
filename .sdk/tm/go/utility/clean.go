@@ -62,7 +62,8 @@ func cleanNormKey(key string) string {
 	return strings.NewReplacer("-", "", "_", "").Replace(strings.ToLower(key))
 }
 
-func cleanSplit(raw any) []string {
+// The strings a list setting holds; anything else holds none.
+func cleanValues(raw any) []string {
 	out := []string{}
 	switch v := raw.(type) {
 	case []string:
@@ -73,20 +74,13 @@ func cleanSplit(raw any) []string {
 				out = append(out, s)
 			}
 		}
-		return out
-	case string:
-		for _, part := range strings.Split(v, ",") {
-			if part = strings.TrimSpace(part); part != "" {
-				out = append(out, part)
-			}
-		}
 	}
 	return out
 }
 
-func cleanSplitKeys(raw any) []string {
+func cleanKeys(raw any) []string {
 	out := []string{}
-	for _, k := range cleanSplit(raw) {
+	for _, k := range cleanValues(raw) {
 		if nk := cleanNormKey(k); nk != "" {
 			out = append(out, nk)
 		}
@@ -94,16 +88,10 @@ func cleanSplitKeys(raw any) []string {
 	return out
 }
 
-// The spec carries numbers as strings, so every target reads it alike.
+// A count is a whole number, not below zero; anything else is the default.
 func cleanCount(val any, dflt int) int {
 	var n float64
 	switch v := val.(type) {
-	case string:
-		f, err := strconv.ParseFloat(strings.TrimSpace(v), 64)
-		if err != nil {
-			return dflt
-		}
-		n = f
 	case json.Number:
 		f, err := v.Float64()
 		if err != nil {
@@ -123,17 +111,31 @@ func cleanCount(val any, dflt int) int {
 			return dflt
 		}
 	}
-	n = math.Floor(n)
-	if math.IsNaN(n) || math.IsInf(n, 0) || n < 0 {
+	if math.IsNaN(n) || math.IsInf(n, 0) || n != math.Trunc(n) || n < 0 {
 		return dflt
 	}
 	return int(n)
 }
 
+var cleanSettings = []string{"active", "keys", "values", "mask", "hint", "min"}
+
+// Each clean setting's default: the table's where the spec holds a type, else the spec's.
+func cleanDefaults() map[string]any {
+	out := map[string]any{}
+	for _, key := range cleanSettings {
+		if entry := core.OPTION["clean."+key]; nil != entry && nil != entry.Default {
+			out[key] = vs.Clone(entry.Default)
+		} else {
+			out[key] = core.OptionWalk(core.OPTSPEC, core.OptionPath("clean."+key))
+		}
+	}
+	return out
+}
+
 func makeCleanConfig(cleanopts map[string]any) *cleanConfig {
 	cfg := &cleanConfig{
 		active: true,
-		keys:   cleanSplitKeys(cleanopts["keys"]),
+		keys:   cleanKeys(cleanopts["keys"]),
 		values: []string{},
 		mask:   "[redacted]",
 		hint:   cleanCount(cleanopts["hint"], 0),
@@ -151,19 +153,15 @@ func makeCleanConfig(cleanopts map[string]any) *cleanConfig {
 	return cfg
 }
 
-// The derived block makeOptions builds; a context without options (makeError
-// is reached with a bare one) falls back to the schema defaults, so nothing
-// leaves raw for want of a constructor.
+// The registry makeOptions builds; a context without one (makeError is
+// reached with a bare one) still masks by the defaults.
 func cleanConfigOf(ctx *core.Context) *cleanConfig {
-	if ctx != nil && ctx.Options != nil {
-		if derived, ok := ctx.Options["__derived__"].(map[string]any); ok {
-			if cfg, ok := derived["clean"].(*cleanConfig); ok {
-				return cfg
-			}
+	if ctx != nil {
+		if cfg, ok := ctx.CleanCfg.(*cleanConfig); ok {
+			return cfg
 		}
 	}
-	spec, _ := core.OPTSPEC["clean"].(map[string]any)
-	return makeCleanConfig(spec)
+	return makeCleanConfig(cleanDefaults())
 }
 
 // encodeURIComponent, byte for byte: the query form of a credential.
@@ -350,12 +348,34 @@ func cleanBinaryOf(ctx *core.Context, cfg *cleanConfig) []cleanBinary {
 			sent = ctx.Spec.Body
 		}
 		media, _ := vs.GetPath(ctx.Point, []any{"body", "media"}).(string)
-		add(media, true, sent, ctx.Reqdata[rawBodyKey])
+		raw, lifted := ctx.Sources[rawBodyKey]
+		if !lifted {
+			raw = ctx.Reqdata[rawBodyKey]
+		}
+		var data any
+		if src, ok := core.AsSource(raw); ok {
+			data = src.Data
+		}
+		add(media, true, sent, raw, data)
+	}
+	// An encoded multipart body, and a form body that carries a file.
+	if kind := vs.GetPath(ctx.Point, []any{"body", "kind"}); "multipart" == kind ||
+		("form" == kind && 0 < len(binaryNames(ctx.Point))) {
+		var sent any
+		var headers any
+		if ctx.Spec != nil {
+			sent, headers = ctx.Spec.Body, ctx.Spec.Headers
+		}
+		add(core.HeaderValue(headers, "content-type"), true, sent)
 	}
 	if response := ctx.Response; response != nil {
 		ctype := core.HeaderValue(response.Headers, "content-type")
 		if core.IsBinaryResponse(ctx.Point, ctype) {
-			add(ctype, false, response.Body)
+			var text any
+			if ctx.Result != nil && "" != ctx.Result.Text {
+				text = ctx.Result.Text
+			}
+			add(ctype, false, response.Body, text)
 		}
 	}
 	return bins
@@ -437,6 +457,12 @@ func (cfg *cleanConfig) sensitive(key string) bool {
 		}
 	}
 	return false
+}
+
+// AddKey masks every value under a name like key, as clean.keys does: the
+// hmac feature names its signature header this way.
+func (cfg *cleanConfig) AddKey(key string) {
+	cfg.keys = append(cfg.keys, cleanNormKey(key))
 }
 
 func (c *cleaner) sensitiveKey(key string) bool {
@@ -582,7 +608,7 @@ func (c *cleaner) snapshot(val any, key string, haskey bool, depth int) any {
 	case *core.Control:
 		return c.plain(map[string]any{
 			"throw": v.Throw, "err": v.Err, "explain": v.Explain,
-			"actor": v.Actor, "paging": v.Paging,
+			"actor": v.Actor, "paging": v.Paging, "transfer": v.Transfer,
 		}, depth)
 	case core.Entity:
 		// Data() fires the GetData hook, and a hook that logs would come
@@ -744,7 +770,7 @@ func cleanSpecRecord(s *core.Spec) map[string]any {
 func cleanResultRecord(r *core.Result) map[string]any {
 	return map[string]any{
 		"ok": r.Ok, "status": r.Status, "statusText": r.StatusText,
-		"headers": r.Headers, "body": r.Body, "err": r.Err,
+		"headers": r.Headers, "body": r.Body, "text": r.Text, "err": r.Err,
 		"resdata": r.Resdata, "resmatch": r.Resmatch,
 		"paging": r.Paging, "streaming": r.Streaming,
 	}
@@ -777,6 +803,9 @@ func cleanUtil(ctx *core.Context, val any) any {
 		v.Code = c.cleanString(v.Code)
 		v.Result = c.item(v.Result, 0)
 		v.Spec = c.item(v.Spec, 0)
+		if nil != v.Resume {
+			v.Resume, _ = c.item(v.Resume, 0).(map[string]any)
+		}
 		return v
 	case error:
 		return &cleanedError{msg: c.cleanString(v.Error()), cause: v}

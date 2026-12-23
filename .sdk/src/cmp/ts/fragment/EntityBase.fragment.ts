@@ -9,12 +9,14 @@ import {
   Utility
 } from './utility/Utility'
 
+import { sourceIn } from './utility/BinaryUtility'
+
 import type {
   Context,
 } from './types'
 
 
-class ProjectNameEntityBase<D = any> {
+class ProjectNameEntityBase<D = any, M = Partial<D>> {
   name = ''
   name_ = ''
   Name = ''
@@ -22,25 +24,37 @@ class ProjectNameEntityBase<D = any> {
   _client: ProjectNameSDK
   _utility: Utility
   _entopts: any
-  // `_data`/`_match` hold accreted partial state (they start `{}` and fill in
-  // as ops resolve), so they are `Partial<D>` — the full `D` is only asserted
-  // at the `data()` return boundary.
+  // `_data` holds accreted partial state (it starts `{}` and fills in as ops
+  // resolve), so it is `Partial<D>` — the full `D` is only asserted at the
+  // `data()` return boundary. `M` also takes each route's path parameters.
   _data: Partial<D>
-  _match: Partial<D>
+  _match: M
   _entctx: Context
 
   _deleted: boolean
 
 
-  constructor(client: ProjectNameSDK, entopts: any) {
-    entopts = entopts || {}
+  // `active` is the one entity option; any other member of the accessor's
+  // argument starts the match, so `client.Moon({ planet_id })` names the parent.
+  constructor(client: ProjectNameSDK, entarg: any) {
+    const entopts: any = {}
+    const match: any = {}
+    for (const [key, val] of Object.entries(entarg || {})) {
+      if ('active' === key) {
+        entopts[key] = val
+      }
+      else {
+        match[key] = val
+      }
+    }
     entopts.active = false !== entopts.active
 
     this._client = client
     this._entopts = entopts
-    this._utility = client.utility()
+    // The client's own utility, as every context of the client holds it.
+    this._utility = client._rootctx.utility
     this._data = {}
-    this._match = {}
+    this._match = this._utility.struct.clone(match)
     this._deleted = false
 
     const makeContext = this._utility.makeContext
@@ -77,22 +91,34 @@ class ProjectNameEntityBase<D = any> {
 
 
   data(this: any, data?: Partial<D>): D {
+    this._absorb(data)
+    return this._utility.struct.clone(this._data)
+  }
+
+
+  // data() without the copy it hands back, for a listed record: makeResult
+  // keeps the entity, not the copy.
+  _absorb(this: any, data?: Partial<D>): void {
     const struct = this._utility.struct
     const featureHook = this._utility.featureHook
 
     if (null != data) {
+      // A record never holds bytes or a source: they move with an operation.
+      const stray = sourceIn(data)
+      if (null != stray) {
+        throw this._entctx.error('binary_source_refused', 'A binary source was passed to ' +
+          'data() in "' + stray + '": a record never holds one. Send it with the operation ' +
+          'that declares the field, or with entity.binary(slot).put().')
+      }
       this._data = struct.clone(data)
       featureHook(this._entctx, 'SetData')
     }
 
     featureHook(this._entctx, 'GetData')
-    let out = struct.clone(this._data)
-
-    return out
   }
 
 
-  match(this: any, match?: Partial<D>): Partial<D> {
+  match(this: any, match?: M): M {
     const struct = this._utility.struct
     const featureHook = this._utility.featureHook
 
@@ -131,8 +157,15 @@ class ProjectNameEntityBase<D = any> {
       ...(args || {}),
     }, this._entctx)
 
+    let predone = false
+
     try {
       const failed = await this._streamSteps(ctx)
+      if (null == failed) {
+        predone = true
+        const fres = featureHook(ctx, 'PreDone')
+        if (fres instanceof Promise) { await fres }
+      }
       const result: any = ctx.result
 
       // Inbound: prefer the streaming feature's incremental iterator; else
@@ -171,10 +204,15 @@ class ProjectNameEntityBase<D = any> {
       const e = this._unexpected(ctx, err)
       if (e && true !== signal?.aborted) { throw e }
     }
+    finally {
+      if (!predone) {
+        await this._lateDone(ctx)
+      }
+    }
   }
 
 
-  // The steps an operation runs, with their hooks; the first that fails
+  // The steps before PreDone, with their hooks; the first that fails
   // hands back its error.
   async _streamSteps(this: any, ctx: Context): Promise<Error | undefined> {
     const {
@@ -197,8 +235,20 @@ class ProjectNameEntityBase<D = any> {
 
     fres = featureHook(ctx, 'PreResult'); if (fres instanceof Promise) { await fres }
     ctx.out.result = await makeResult(ctx); if (ctx.out.result instanceof Error) { return ctx.out.result }
+  }
 
-    fres = featureHook(ctx, 'PreDone'); if (fres instanceof Promise) { await fres }
+
+  // PreDone on an exit that left before it. What the hook throws leaves
+  // cleaned, in place of the error already on its way out.
+  async _lateDone(this: any, ctx: Context) {
+    try {
+      const fres = this._utility.featureHook(ctx, 'PreDone')
+      if (fres instanceof Promise) { await fres }
+    }
+    catch (err: any) {
+      const e = this._unexpected(ctx, err)
+      if (e) { throw e }
+    }
   }
 
 

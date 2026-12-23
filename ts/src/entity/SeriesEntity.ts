@@ -16,11 +16,13 @@ import type {
 
 import type {
   Series,
+  SeriesMatch,
   SeriesLoadMatch,
   SeriesListMatch,
 } from '../ElementdemoTypes'
 
-class SeriesEntity extends ElementdemoEntityBase<Series> {
+
+class SeriesEntity extends ElementdemoEntityBase<Series, SeriesMatch> {
 
   constructor(client: ElementdemoSDK, entopts: any) {
     super(client, entopts)
@@ -33,6 +35,8 @@ class SeriesEntity extends ElementdemoEntityBase<Series> {
   make(this: SeriesEntity) {
     return new SeriesEntity(this._client, this.entopts())
   }
+
+
 
 
 
@@ -54,6 +58,7 @@ class SeriesEntity extends ElementdemoEntityBase<Series> {
     } = utility
 
     let fres: Promise<any> | undefined = undefined
+    let predone = false
 
     let ctx: Context = makeContext({
       opname: 'load',
@@ -114,6 +119,7 @@ class SeriesEntity extends ElementdemoEntityBase<Series> {
       }
 
 
+      predone = true
 
       fres = featureHook(ctx, 'PreDone')
       if (fres instanceof Promise) { await fres }
@@ -157,6 +163,12 @@ class SeriesEntity extends ElementdemoEntityBase<Series> {
         return undefined as any
       }
     }
+    finally {
+      // A refusal, a failed step or a throw left before PreDone.
+      if (!predone) {
+        await this._lateDone(ctx)
+      }
+    }
   }
 
 
@@ -179,6 +191,7 @@ class SeriesEntity extends ElementdemoEntityBase<Series> {
     } = utility
 
     let fres: Promise<any> | undefined = undefined
+    let predone = false
 
     let ctx: Context = makeContext({
       opname: 'list',
@@ -239,6 +252,7 @@ class SeriesEntity extends ElementdemoEntityBase<Series> {
       }
 
 
+      predone = true
 
       fres = featureHook(ctx, 'PreDone')
       if (fres instanceof Promise) { await fres }
@@ -274,6 +288,12 @@ class SeriesEntity extends ElementdemoEntityBase<Series> {
         // Off-happy-path (throw disabled): typed as any so the method's
         // Promise<SeriesEntity[]> return stays clean under strict null checks.
         return undefined as any
+      }
+    }
+    finally {
+      // A refusal, a failed step or a throw left before PreDone.
+      if (!predone) {
+        await this._lateDone(ctx)
       }
     }
   }

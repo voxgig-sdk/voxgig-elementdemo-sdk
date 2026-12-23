@@ -1,14 +1,10 @@
 package sdktest
 
 import (
-	"encoding/json"
 	"fmt"
 	"os"
-	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
-	"time"
 
 	sdk "github.com/voxgig-sdk/voxgig-elementdemo-sdk/go"
 	"github.com/voxgig-sdk/voxgig-elementdemo-sdk/go/core"
@@ -79,9 +75,9 @@ func TestElementEntity(t *testing.T) {
 			_, hasStreaming = fm["streaming"]
 		}
 		if hasStreaming {
-			streamSdk := sdk.TestSDK(seed, map[string]any{
+			streamSdk := sdk.TestSDK(seed, atPath(map[string]any{
 				"feature": map[string]any{"streaming": map[string]any{"active": true}},
-			})
+			}))
 			var got []any
 			for si := range streamSdk.Element(nil).Stream("list", nil, nil) {
 				if si.Err != nil {
@@ -119,9 +115,9 @@ func TestElementEntity(t *testing.T) {
 		}
 
 		if fhHasFeature("rbac") {
-			denied := sdk.TestSDK(nil, map[string]any{
+			denied := sdk.TestSDK(nil, atPath(map[string]any{
 				"feature": map[string]any{"rbac": map[string]any{"active": true, "deny": true}},
-			})
+			}))
 			var denyerr error
 			for si := range denied.Element(nil).Stream("list", nil, nil) {
 				if si.Err != nil {
@@ -150,9 +146,15 @@ func TestElementEntity(t *testing.T) {
 	t.Run("unexpected", func(t *testing.T) {
 		hook := &elementFailHook{
 			BaseFeature: sdk.BaseFeature{Version: "0.0.1", Name: "failhook", Active: true}}
-		client := sdk.TestSDK(nil, map[string]any{"extend": []any{hook}})
+		client, err := extendedClient(map[string]any{
+			"feature": map[string]any{"test": map[string]any{"active": true}},
+			"extend":  []any{hook},
+		})
+		if nil != err {
+			t.Fatal(err)
+		}
 
-		_, err := client.Element(nil).List(nil, nil)
+		_, err = client.Element(nil).List(nil, nil)
 		if nil == err || !strings.Contains(err.Error(), "hook failed") {
 			t.Fatalf("expected the hook's failure, got %v", err)
 		}
@@ -173,12 +175,17 @@ func TestElementEntity(t *testing.T) {
 		if !fhHasFeature("validate") {
 			t.Skip("feature not present in this SDK: validate")
 		}
-		client := sdk.TestSDK(nil, map[string]any{
-			"feature": map[string]any{"validate": map[string]any{"active": true}},
-		})
+		called := 0
+		sink := func(map[string]any) { called++; panic("sink failure") }
+		client := sdk.TestSDK(nil, atPath(map[string]any{
+			"feature": map[string]any{"validate": map[string]any{"active": true, "sink": sink}},
+		}))
 		_, err := client.Element(nil).List(map[string]any{"block": 1}, nil)
 		if sdkerr, ok := err.(*core.ElementdemoError); !ok || "validate_failed" != sdkerr.Code {
 			t.Fatalf("expected validate_failed, got %v", err)
+		}
+		if 1 != called {
+			t.Fatalf("expected the sink once, got %d call(s)", called)
 		}
 	})
 
@@ -363,9 +370,21 @@ func TestElementEntity(t *testing.T) {
 		elementRef01MatchRm0 := map[string]any{
 			"id": elementRef01Data["id"],
 		}
+		if !setup.live {
+			elementRef01MatchRm0Found, err := elementRef01Ent.Load(elementRef01MatchRm0, nil)
+			if err != nil || !liveSameId(core.ToMapAny(entityData(elementRef01MatchRm0Found))["id"], elementRef01Data["id"]) {
+				t.Fatalf("load before remove failed: %v", err)
+			}
+		}
 		_, err = elementRef01Ent.Remove(elementRef01MatchRm0, nil)
 		if err != nil {
 			t.Fatalf("remove failed: %v", err)
+		}
+		if !setup.live {
+			_, err = elementRef01Ent.Load(elementRef01MatchRm0, nil)
+			if nf, ok := err.(interface{ NotFound() bool }); !ok || !nf.NotFound() {
+				t.Fatalf("expected the removed record to be not found: %v", err)
+			}
 		}
 
 		if setup.live {
@@ -392,91 +411,10 @@ func TestElementEntity(t *testing.T) {
 }
 
 func elementBasicSetup(extra map[string]any) *entityTestSetup {
-	loadEnvLocal()
-
-	_, filename, _, _ := runtime.Caller(0)
-	dir := filepath.Dir(filename)
-
-	entityDataFile := filepath.Join(dir, "..", "..", ".sdk", "test", "entity", "element", "ElementTestData.json")
-
-	entityDataSource, err := os.ReadFile(entityDataFile)
-	if err != nil {
-		panic("failed to read element test data: " + err.Error())
-	}
-
-	var entityData map[string]any
-	if err := json.Unmarshal(entityDataSource, &entityData); err != nil {
-		panic("failed to parse element test data: " + err.Error())
-	}
-
-	options := map[string]any{}
-	options["entity"] = entityData["existing"]
-
-	client := sdk.TestSDK(options, extra)
-
-	// Generate idmap via transform, matching TS pattern.
-	idmap, _ := vs.Transform(
-		[]any{"element01", "element02", "element03"},
-		map[string]any{
-			"`$PACK`": []any{"", map[string]any{
-				"`$KEY`": "`$COPY`",
-				"`$VAL`": []any{"`$FORMAT`", "upper", "`$COPY`"},
-			}},
-		},
-	)
-
-	// Whether *_ENTID supplied the idmap, read before envOverride consumes it:
-	// without it, the ids a live flow binds are the fixture's synthetic ones.
-	entidEnvRaw := os.Getenv("ELEMENTDEMO_TEST_ELEMENT_ENTID")
-	idmapOverridden := entidEnvRaw != "" && strings.HasPrefix(strings.TrimSpace(entidEnvRaw), "{")
-
-	env := envOverride(map[string]any{
-		"ELEMENTDEMO_TEST_ELEMENT_ENTID": idmap,
-		"ELEMENTDEMO_TEST_LIVE":      "FALSE",
-		"ELEMENTDEMO_TEST_EXPLAIN":   "FALSE",
-		"ELEMENTDEMO_APIKEY":         "",
-		"ELEMENTDEMO_SERVER_ACCOUNT_ID": "",
-	})
-
-	idmapResolved := core.ToMapAny(env["ELEMENTDEMO_TEST_ELEMENT_ENTID"])
-	if idmapResolved == nil {
-		idmapResolved = core.ToMapAny(idmap)
-	}
-
-	if env["ELEMENTDEMO_TEST_LIVE"] == "TRUE" {
-		// An empty map, not a nil one: Merge returns nil when its last entry
-		// is nil, and BasicSetup is normally called with no extras - so a
-		// bare nil silently discarded the apikey and server values below.
-		extraOpts := extra
-		if extraOpts == nil {
-			extraOpts = map[string]any{}
-		}
-
-		mergedOpts := vs.Merge([]any{
-			// liveClientOptions() FIRST, so the generated fields below win:
-			// sdk-test-control.json's test.client.options adds to the live
-			// client, it does not redirect it.
-			liveClientOptions(),
-			map[string]any{
-				"apikey": env["ELEMENTDEMO_APIKEY"],
-				"server": map[string]any{
-					"account_id": env["ELEMENTDEMO_SERVER_ACCOUNT_ID"],
-				},
-			},
-			extraOpts,
-		})
-		client = newClient(core.ToMapAny(mergedOpts))
-	}
-
-	live := env["ELEMENTDEMO_TEST_LIVE"] == "TRUE"
-	return &entityTestSetup{
-		client:        client,
-		data:          entityData,
-		idmap:         idmapResolved,
-		env:           env,
-		explain:       env["ELEMENTDEMO_TEST_EXPLAIN"] == "TRUE",
-		live:          live,
-		syntheticOnly: live && !idmapOverridden,
-		now:           time.Now().UnixMilli(),
-	}
+	return setupEntity(entitySetupSpec{
+		name:    "element",
+		data:    "ElementTestData.json",
+		entid:   "ELEMENTDEMO_TEST_ELEMENT_ENTID",
+		idnames: []any{"element01", "element02", "element03"},
+	}, extra)
 }
