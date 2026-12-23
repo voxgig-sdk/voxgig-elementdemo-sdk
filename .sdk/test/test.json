@@ -1084,142 +1084,6 @@
         ]
       }
     },
-    "elementcard": {
-      "basic": {
-        "set": [
-          {
-            "feature": [
-              {
-                "active": true,
-                "name": "elementcard"
-              }
-            ],
-            "name": "renders an element-shaped result and records it",
-            "op": [
-              {
-                "op": "#OP1"
-              }
-            ],
-            "out": {
-              "count": 1,
-              "last": "+---------+\n|26     Fe|\n|  Iron   |\n| 55.845  |\n+---------+"
-            },
-            "res": [
-              {
-                "body": {
-                  "id": "fe",
-                  "mass": 55.845,
-                  "name": "Iron",
-                  "number": 26,
-                  "symbol": "Fe"
-                },
-                "status": 200
-              }
-            ]
-          },
-          {
-            "feature": [
-              {
-                "active": true,
-                "name": "elementcard"
-              }
-            ],
-            "name": "ignores a result that is not element-shaped",
-            "op": [
-              {
-                "op": "#OP1"
-              }
-            ],
-            "out": {
-              "count": 0,
-              "last": ""
-            },
-            "res": [
-              {
-                "body": {
-                  "id": "x01",
-                  "name": "Not An Element"
-                },
-                "status": 200
-              }
-            ]
-          },
-          {
-            "feature": [
-              {
-                "active": true,
-                "name": "elementcard"
-              }
-            ],
-            "name": "integral numbers render without a decimal point",
-            "op": [
-              {
-                "op": "#OP1"
-              }
-            ],
-            "out": {
-              "count": 1,
-              "last": "+---------+\n|97     Bk|\n|Berkelium|\n|   247   |\n+---------+"
-            },
-            "res": [
-              {
-                "body": {
-                  "id": "bk",
-                  "mass": 247,
-                  "name": "Berkelium",
-                  "number": 97,
-                  "symbol": "Bk"
-                },
-                "status": 200
-              }
-            ]
-          },
-          {
-            "feature": [
-              {
-                "active": true,
-                "name": "elementcard"
-              }
-            ],
-            "name": "every shaped result updates the record",
-            "op": [
-              {
-                "op": "#OP1"
-              },
-              {
-                "op": "#OP1"
-              }
-            ],
-            "out": {
-              "count": 2,
-              "last": "+---------+\n|79     Au|\n|  Gold   |\n| 196.97  |\n+---------+"
-            },
-            "res": [
-              {
-                "body": {
-                  "id": "fe",
-                  "mass": 55.845,
-                  "name": "Iron",
-                  "number": 26,
-                  "symbol": "Fe"
-                },
-                "status": 200
-              },
-              {
-                "body": {
-                  "id": "au",
-                  "mass": 196.97,
-                  "name": "Gold",
-                  "number": 79,
-                  "symbol": "Au"
-                },
-                "status": 200
-              }
-            ]
-          }
-        ]
-      }
-    },
     "metrics": {
       "basic": {
         "set": [
@@ -2620,6 +2484,107 @@
             "out": {
               "count": 1
             }
+          }
+        ]
+      }
+    }
+  },
+  "option": {
+    "rename": {
+      "basic": {
+        "set": [
+          {
+            "name": "an option named by its id reaches the request",
+            "op": [
+              {
+                "op": "#OP1"
+              }
+            ],
+            "options": {
+              "headers": {
+                "x-corpus-option": "by-id"
+              }
+            },
+            "sent": [
+              {
+                "headers": {
+                  "x-corpus-option": "by-id"
+                }
+              }
+            ]
+          },
+          {
+            "feature": [
+              {
+                "active": true,
+                "fail.status": 503,
+                "fail.times": 3,
+                "name": "netsim"
+              },
+              {
+                "active": true,
+                "count": 3,
+                "delay.min": 1,
+                "jitter": false,
+                "name": "retry"
+              }
+            ],
+            "name": "a feature option named by its id reaches the feature",
+            "op": [
+              {
+                "op": "#OP1"
+              }
+            ]
+          },
+          {
+            "name": "an option named by its id is checked where this SDK sets it",
+            "options": {
+              "headers": "corpus"
+            },
+            "refused": "to be map, but found string: corpus"
+          }
+        ]
+      }
+    },
+    "required": {
+      "basic": {
+        "set": [
+          {
+            "name": "a live client without the required #REQUIRED option is refused, naming it",
+            "options": {
+              "test": {
+                "active": false
+              }
+            },
+            "refused": "the #REQUIRED option is required"
+          },
+          {
+            "name": "in test mode the required #REQUIRED option may be left unset",
+            "op": [
+              {
+                "op": "#OP1"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "was": {
+      "basic": {
+        "set": [
+          {
+            "name": "an option set where it was is refused, naming where it is",
+            "options": {
+              "#WAS": "corpus"
+            },
+            "refused": "the #WAS option has moved: set #NOW instead"
+          },
+          {
+            "name": "a retired option is refused",
+            "options": {
+              "#RETIRED": "corpus"
+            },
+            "refused": "the #RETIRED option is retired"
           }
         ]
       }

@@ -1,51 +1,5 @@
 # API Information
 
 
-main: {
-  kit: {
-    info: {
-      credential: {
-        none: 1
-        optional: 0
-        required: 16
-        unspecified: 0
-      }
-      description: "The Periodic Table API. Elements, isotopes, groups and series."
-      requirement: [
-        [
-          "bearerAuth"
-        ]
-      ]
-      scheme: {
-        bearerAuth: {
-          exchange: {
-            method: "POST"
-            path: "auth/token"
-            request: "refresh_token"
-            response: "access_token"
-          }
-          http: "bearer"
-          in: "header"
-          name: "Authorization"
-          prefix: "Bearer"
-          type: "http"
-        }
-      }
-      servers: [
-        {
-          url: "http://localhost:8902/api/{account_id}"
-          variables: {
-            account_id: {
-              default: ""
-              description: "The API account the client is operating as."
-            }
-          }
-        }
-      ]
-      summary: "The Periodic Table API."
-      title: "Periodic Table API"
-      version: "1.0.0"
-    }
-  }
-}
+
 
