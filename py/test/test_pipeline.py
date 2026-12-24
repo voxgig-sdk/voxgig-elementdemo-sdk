@@ -573,6 +573,22 @@ class TestMakeFetchDef:
         assert ctx.result is not None  # result was lazily created
 
 
+class TestMakeUrl:
+
+    # With no origin in the base, a path that starts with // names a host.
+    def test_a_followed_link_is_sent_as_written_and_names_no_host(self):
+        client = _client()
+        for base, path, url in [
+            ("http://h", "/v1//a", "http://h/v1//a"),
+            ("http://h", "//other.test/a", "http://h//other.test/a"),
+            ("", "//other.test/a", "/other.test/a"),
+        ]:
+            ctx = _ctx(client)
+            ctx.result = ElementdemoResult({})
+            ctx.spec = ElementdemoSpec({"base": base, "path": path, "followed": True})
+            assert client._utility.make_url(ctx) == (url, None)
+
+
 class TestMakeErrorAndDone:
 
     def test_done_returns_resdata_on_success(self):
@@ -691,6 +707,13 @@ class TestFeatureOrdering:
         assert order == ["second", "first", "server"]
 
 
+# A first set of several schemes places each where the API declares it, and
+# takes no auth.prefix.
+SEVERAL = 1 < len(((shared_config().get("sets") or [{}])[0] or {}).get("scheme") or [None])
+
+
+@pytest.mark.skipif(SEVERAL, reason="the first set of this SDK sends several schemes, "
+                    "each placed where the API declares it")
 class TestPrepareAuth:
 
     # A cookie credential as prepare_auth writes it: `<scheme>=K` for the

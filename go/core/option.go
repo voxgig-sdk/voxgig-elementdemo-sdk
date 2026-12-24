@@ -19,7 +19,7 @@ var optionSize = len(optionEntries)
 type OptionDerived struct {
 	FeatureOrder []string
 	TestMode     bool
-	Scheme       any
+	Set          any
 	AllowMethod  map[string]bool
 	AllowOp      map[string]bool
 }
@@ -27,13 +27,13 @@ type OptionDerived struct {
 var DERIVED = struct {
 	FeatureOrder *OptionEntry
 	TestMode     *OptionEntry
-	Scheme       *OptionEntry
+	Set          *OptionEntry
 	AllowMethod  *OptionEntry
 	AllowOp      *OptionEntry
 }{
 	FeatureOrder: &OptionEntry{Slot: optionSize},
 	TestMode:     &OptionEntry{Slot: optionSize + 1},
-	Scheme:       &OptionEntry{Slot: optionSize + 2},
+	Set:          &OptionEntry{Slot: optionSize + 2},
 	AllowMethod: &OptionEntry{Slot: optionSize + 3, derive: func(options map[string]any) any {
 		return AllowSet(given(options, OPTION["allow.method"]))
 	}},
@@ -42,9 +42,11 @@ var DERIVED = struct {
 	}},
 }
 
-// The slot carrying a kind's credential: Basic's `user`, a signing key's `id`.
+// The slot carrying a kind's credential: Basic's `user`, a signing key's `id`,
+// the token of a kind that buys one.
 var credentialSlot = map[string]string{
 	"apikey": "key", "bearer": "token", "basic": "user", "hmac": "id",
+	"client": "token", "refresh": "token",
 }
 
 // Each feature's options by the key its source reads, in slot order.
@@ -131,7 +133,8 @@ func FeaturePath(name string, key string) string {
 // SecretsActive is one predicate for the constructor's credential check and
 // the mark a call carries.
 func SecretsActive(ctx *Context) bool {
-	return true == FeatureOption(ctx, "secrets", "active")
+	return true == FeatureOption(ctx, "secrets", "active") ||
+		true == FeatureOption(ctx, "station", "active")
 }
 
 // FeatureOptions gives a feature's options by the keys its source reads, a
@@ -209,7 +212,7 @@ func MakeOptionTable(opts map[string]any, derived OptionDerived) []any {
 			table = append(table, vs.Clone(entry.Default))
 		}
 	}
-	return append(table, derived.FeatureOrder, derived.TestMode, derived.Scheme,
+	return append(table, derived.FeatureOrder, derived.TestMode, derived.Set,
 		derived.AllowMethod, derived.AllowOp)
 }
 
@@ -329,22 +332,80 @@ func KindOf(val any) string {
 	return "other"
 }
 
-// AuthScheme is the scheme the client authenticates with: none where auth is
-// off, the primary for a context built by hand.
-func AuthScheme(ctx *Context) map[string]any {
+// AuthSet is the client's set of schemes, none where auth is off; DeclaredSet
+// is the same either way, the first set for a context built by hand.
+func AuthSet(ctx *Context) map[string]any {
 	if false == Option(ctx, OPTION["auth.active"]) {
 		return nil
 	}
-	if scheme := ToMapAny(Option(ctx, DERIVED.Scheme)); nil != scheme {
-		return scheme
+	return DeclaredSet(ctx)
+}
+
+func DeclaredSet(ctx *Context) map[string]any {
+	if set := ToMapAny(Option(ctx, DERIVED.Set)); nil != set {
+		return set
 	}
 	if nil == ctx {
 		return nil
 	}
-	if schemes, _ := ctx.Config["schemes"].([]any); 0 < len(schemes) {
-		return ToMapAny(schemes[0])
+	if sets, _ := ctx.Config["sets"].([]any); 0 < len(sets) {
+		return ToMapAny(sets[0])
 	}
 	return nil
+}
+
+// SetSchemes gives a set's schemes, in order.
+func SetSchemes(set map[string]any) []map[string]any {
+	list, _ := set["scheme"].([]any)
+	out := make([]map[string]any, 0, len(list))
+	for _, s := range list {
+		if scheme := ToMapAny(s); nil != scheme {
+			out = append(out, scheme)
+		}
+	}
+	return out
+}
+
+// HeldOption is a credential's value: what the secrets feature resolved, else the option's.
+func HeldOption(ctx *Context, id string) any {
+	if "" == id {
+		return nil
+	}
+	if nil != ctx && nil != ctx.Client {
+		for _, f := range ctx.Client.Features {
+			holder, ok := f.(interface{ Credential(...string) string })
+			if ok && "secrets" == f.GetName() {
+				if held := holder.Credential(id); "" != held {
+					return held
+				}
+			}
+		}
+	}
+	return Option(ctx, OPTION[id])
+}
+
+// Unused here, kept for a project's own code: the set's first scheme, a slot's option.
+func AuthScheme(ctx *Context) map[string]any {
+	if false == Option(ctx, OPTION["auth.active"]) {
+		return nil
+	}
+	return DeclaredScheme(ctx)
+}
+
+func DeclaredScheme(ctx *Context) map[string]any {
+	schemes := SetSchemes(DeclaredSet(ctx))
+	if 0 == len(schemes) {
+		return nil
+	}
+	if nil != ctx {
+		list, _ := ctx.Config["schemes"].([]any)
+		for _, s := range list {
+			if scheme := ToMapAny(s); nil != scheme && schemes[0]["name"] == scheme["name"] {
+				return scheme
+			}
+		}
+	}
+	return schemes[0]
 }
 
 // SlotId gives the id of the option a slot of a scheme reads; the credential's

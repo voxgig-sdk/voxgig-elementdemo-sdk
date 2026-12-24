@@ -454,7 +454,7 @@ func (e *IsotopeEntity) Create(reqdata map[string]any, ctrl map[string]any) (any
 // IsotopeCreateData and returns an Isotope. It delegates to the untyped
 // Create (identical runtime) and converts at the typed boundary.
 func (e *IsotopeEntity) CreateTyped(reqdata IsotopeCreateData, ctrl map[string]any) (Isotope, error) {
-	res, err := e.Create(asMap(reqdata), ctrl)
+	res, err := e.Create(asData(reqdata), ctrl)
 	if err != nil {
 		return Isotope{}, err
 	}
@@ -493,7 +493,7 @@ func (e *IsotopeEntity) Update(reqdata map[string]any, ctrl map[string]any) (any
 // IsotopeUpdateData and returns an Isotope. It delegates to the untyped
 // Update (identical runtime) and converts at the typed boundary.
 func (e *IsotopeEntity) UpdateTyped(reqdata IsotopeUpdateData, ctrl map[string]any) (Isotope, error) {
-	res, err := e.Update(asMap(reqdata), ctrl)
+	res, err := e.Update(asData(reqdata), ctrl)
 	if err != nil {
 		return Isotope{}, err
 	}

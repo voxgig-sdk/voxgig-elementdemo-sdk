@@ -634,6 +634,10 @@ Activate a feature by name in the `feature` client option:
 | [`test`](#test) | Test transport |
 | [`timeout`](#timeout) | Timeout |
 
+Each feature's options are listed below.
+A dotted name is a key inside a block, so `param.cursor` is the
+`cursor` key of `param`.
+
 > **Order matters for `ratelimit`, `retry`, `secrets`, `timeout`.** These wrap the
 > transport, so each one wraps whatever is already installed: the order you
 > activate them in IS the nesting order. Activating them as an ordered list
@@ -653,7 +657,7 @@ Debug capture.
 | Option | Type |
 |---|---|
 | `now` | function |
-| `onEntry` | function |
+| `sink` | function |
 
 Set `feature.debug.active` to enable it, then override any of the options above.
 
@@ -707,14 +711,14 @@ Paging.
 | Option | Default |
 |---|---|
 | `active` | `false` |
-| `afterVar` | `'after'` |
-| `cursorParam` | `'cursor'` |
-| `firstVar` | `'first'` |
-| `limitParam` | `'limit'` |
 | `next` | `'auto'` |
 | `ops` | `['list']` |
-| `pageParam` | `'page'` |
-| `startPage` | `1` |
+| `param.cursor` | `'cursor'` |
+| `param.limit` | `'limit'` |
+| `param.page` | `'page'` |
+| `start` | `1` |
+| `variable.after` | `'after'` |
+| `variable.first` | `'first'` |
 
 | Option | Type |
 |---|---|
@@ -750,10 +754,10 @@ Retry.
 | Option | Default |
 |---|---|
 | `active` | `false` |
+| `count` | `2` |
+| `delay.max` | `2000` |
+| `delay.min` | `50` |
 | `factor` | `2` |
-| `maxDelay` | `2000` |
-| `minDelay` | `50` |
-| `retries` | `2` |
 | `statuses` | `[408, 425, 429, 500, 502, 503, 504]` |
 
 | Option | Type |
@@ -775,7 +779,16 @@ Secrets.
 |---|---|
 | `active` | `false` |
 | `cache` | `true` |
-| `exchange` | `{active: false, grant: 'refresh_token', method: 'POST', path: 'auth/token', redirect: 'refuse', request: 'refresh_token', response: 'access_token', retries: 1, statuses: [401], url: ''}` |
+| `exchange.active` | `false` |
+| `exchange.grant` | `'refresh_token'` |
+| `exchange.method` | `'POST'` |
+| `exchange.path` | `'auth/token'` |
+| `exchange.redirect` | `'refuse'` |
+| `exchange.request` | `'refresh_token'` |
+| `exchange.response` | `'access_token'` |
+| `exchange.retries` | `1` |
+| `exchange.statuses` | `[401]` |
+| `exchange.url` | `''` |
 | `name` | `''` |
 | `providers` | `[]` |
 
@@ -797,7 +810,14 @@ Test transport.
 |---|---|
 | `binary` | map |
 | `entity` | map |
-| `net` | any |
+| `net.body` | map |
+| `net.error.times` | number |
+| `net.fail.status` | number |
+| `net.fail.times` | number |
+| `net.latency.max` | number |
+| `net.latency.min` | number |
+| `net.offline` | boolean |
+| `net.sleep` | function |
 
 Set `feature.test.active` to enable it, then override any of the options above.
 
@@ -812,9 +832,9 @@ Timeout.
 
 | Option | Type |
 |---|---|
-| `clearTimer` | function |
 | `now` | function |
-| `setTimer` | function |
+| `timer.clear` | function |
+| `timer.set` | function |
 
 Set `feature.timeout.active` to enable it, then override any of the options above.
 

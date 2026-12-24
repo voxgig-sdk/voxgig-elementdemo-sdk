@@ -454,7 +454,7 @@ func (e *ElementEntity) Create(reqdata map[string]any, ctrl map[string]any) (any
 // ElementCreateData and returns an Element. It delegates to the untyped
 // Create (identical runtime) and converts at the typed boundary.
 func (e *ElementEntity) CreateTyped(reqdata ElementCreateData, ctrl map[string]any) (Element, error) {
-	res, err := e.Create(asMap(reqdata), ctrl)
+	res, err := e.Create(asData(reqdata), ctrl)
 	if err != nil {
 		return Element{}, err
 	}
@@ -493,7 +493,7 @@ func (e *ElementEntity) Update(reqdata map[string]any, ctrl map[string]any) (any
 // ElementUpdateData and returns an Element. It delegates to the untyped
 // Update (identical runtime) and converts at the typed boundary.
 func (e *ElementEntity) UpdateTyped(reqdata ElementUpdateData, ctrl map[string]any) (Element, error) {
-	res, err := e.Update(asMap(reqdata), ctrl)
+	res, err := e.Update(asData(reqdata), ctrl)
 	if err != nil {
 		return Element{}, err
 	}

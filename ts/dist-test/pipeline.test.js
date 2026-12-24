@@ -343,6 +343,19 @@ const isItem = (v) => null != v && 'object' === typeof v && /^item\d$/.test(v.id
         (0, node_assert_1.ok)(null != ctx.result); // result was lazily created
     });
 });
+(0, node_test_1.describe)('pipeline:makeUrl', () => {
+    // With no origin in the base, a path that starts with // names a host.
+    (0, node_test_1.test)('a followed link is sent as written, and names no host', () => {
+        for (const [at, path, url] of [
+            ['http://h', '/v1//a', 'http://h/v1//a'],
+            ['http://h', '//other.test/a', 'http://h//other.test/a'],
+            ['', '//other.test/a', '/other.test/a'],
+        ]) {
+            const spec = { base: at, path, params: {}, query: {}, followed: true };
+            (0, node_assert_1.strictEqual)(__1.stdutil.makeUrl(base({ result: {}, spec })), url);
+        }
+    });
+});
 (0, node_test_1.describe)('pipeline:makeError + done', () => {
     (0, node_test_1.test)('done returns resdata on success', () => {
         (0, node_assert_1.strictEqual)(__1.stdutil.done(base({ result: { ok: true, resdata: 42 } })), 42);
@@ -446,7 +459,11 @@ const isItem = (v) => null != v && 'object' === typeof v && /^item\d$/.test(v.id
 // A cookie credential as prepareAuth writes it: `<scheme>=K` for the probe
 // key, with no scheme prefix and nothing else in the bag.
 const COOKIE_PAIR = /^[^=;]+=K$/;
-(0, node_test_1.describe)('pipeline:prepareAuth', () => {
+// A first set of several schemes places each where the API declares it, and
+// takes no auth.prefix.
+const SEVERAL = 1 < ((__1.config.sets || [])[0]?.scheme?.length ?? 1) ?
+    'the first set of this SDK sends several schemes, each placed where the API declares it' : false;
+(0, node_test_1.describe)('pipeline:prepareAuth', { skip: SEVERAL }, () => {
     // The first scheme decides what goes out: a key or a token as it is, HTTP
     // Basic the user and password joined and base64-encoded (RFC 7617).
     const BASIC = 'basic' === (__1.config.schemes || [])[0]?.kind;

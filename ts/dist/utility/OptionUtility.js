@@ -4,10 +4,14 @@ exports.OPTION = exports.DERIVED = void 0;
 exports.allowSet = allowSet;
 exports.allows = allows;
 exports.authScheme = authScheme;
+exports.authSet = authSet;
 exports.configOption = configOption;
+exports.declaredScheme = declaredScheme;
+exports.declaredSet = declaredSet;
 exports.featureOption = featureOption;
 exports.featureOptions = featureOptions;
 exports.featurePath = featurePath;
+exports.heldOption = heldOption;
 exports.isMap = isMap;
 exports.kindOf = kindOf;
 exports.makeOptionTable = makeOptionTable;
@@ -26,7 +30,7 @@ const SIZE = ENTRIES.length;
 const DERIVED = {
     featureorder: { slot: SIZE },
     testmode: { slot: SIZE + 1 },
-    scheme: { slot: SIZE + 2 },
+    set: { slot: SIZE + 2 },
     allowmethod: { slot: SIZE + 3,
         derive: (options) => allowSet(given(options, Schema_1.OPTION['allow.method'])) },
     allowop: { slot: SIZE + 4,
@@ -35,7 +39,7 @@ const DERIVED = {
 exports.DERIVED = DERIVED;
 // The slot carrying a kind's credential: Basic's `user`, a signing key's `id`.
 const CREDENTIAL_SLOT = {
-    apikey: 'key', bearer: 'token', basic: 'user', hmac: 'id',
+    apikey: 'key', bearer: 'token', basic: 'user', hmac: 'id', client: 'token', refresh: 'token',
 };
 // Each feature's options by the key its source reads.
 const FEATURE = {};
@@ -93,7 +97,8 @@ function featurePath(name, key) {
 }
 // One predicate for the constructor's credential check and the mark a call carries.
 function secretsActive(ctx) {
-    return true === featureOption(ctx, 'secrets', 'active');
+    return true === featureOption(ctx, 'secrets', 'active') ||
+        true === featureOption(ctx, 'station', 'active');
 }
 // A feature's options by the keys its source reads, a dotted key as a member.
 function featureOptions(ctx, name) {
@@ -147,7 +152,7 @@ function makeOptionTable(opts, derived) {
     for (const entry of ENTRIES) {
         table.push(entry.active ? (0, StructUtility_1.getpath)(opts, entry.path) : (0, StructUtility_1.clone)(entry.default));
     }
-    table.push(derived.featureorder, derived.testmode, derived.scheme, derived.allowmethod, derived.allowop);
+    table.push(derived.featureorder, derived.testmode, derived.set, derived.allowmethod, derived.allowop);
     return table;
 }
 // The refusal for the deepest path a caller set in a former form or path, at
@@ -223,17 +228,33 @@ function isMap(val) {
     const proto = Object.getPrototypeOf(val);
     return null === proto || Object.prototype === proto;
 }
-// The scheme the client authenticates with: none where auth is off, the primary by hand.
-function authScheme(ctx) {
-    if (false === option(ctx, Schema_1.OPTION['auth.active'])) {
+// The client's set of schemes, none where auth is off; `declaredSet` either way.
+function authSet(ctx) {
+    return false === option(ctx, Schema_1.OPTION['auth.active']) ? undefined : declaredSet(ctx);
+}
+function declaredSet(ctx) {
+    return option(ctx, DERIVED.set) ?? ctx.config?.sets?.[0];
+}
+// A credential's value: what the secrets feature resolved, else the option's.
+function heldOption(ctx, id) {
+    if (null == id) {
         return undefined;
     }
-    return option(ctx, DERIVED.scheme) ?? ctx.config?.schemes?.[0];
+    const held = ctx.client?._secrets?.credential?.(id);
+    return 'string' === typeof held && '' !== held ? held : option(ctx, Schema_1.OPTION[id]);
 }
 // The id of the option a slot of a scheme reads; the credential's slot by default.
 function slotId(scheme, slot) {
     const id = scheme?.slot?.[slot ?? CREDENTIAL_SLOT[scheme?.kind]];
     return 'string' === typeof id ? id : undefined;
+}
+// Unused here, kept for a project's own code: the set's first scheme, a slot's option.
+function authScheme(ctx) {
+    return false === option(ctx, Schema_1.OPTION['auth.active']) ? undefined : declaredScheme(ctx);
+}
+function declaredScheme(ctx) {
+    const first = declaredSet(ctx)?.scheme?.[0];
+    return ctx.config?.schemes?.find((s) => first?.name === s?.name) ?? first;
 }
 function slotOption(ctx, scheme, slot) {
     const id = slotId(scheme, slot);

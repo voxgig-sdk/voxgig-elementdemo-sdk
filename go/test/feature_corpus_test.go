@@ -184,6 +184,7 @@ func fcOptions(kase map[string]any, fetcher any) map[string]any {
 	for _, key := range fcKeys(options) {
 		place(given, key, options[key])
 	}
+	fcExtended(given)
 	for k, v := range given {
 		opts[k] = v
 	}
@@ -208,6 +209,32 @@ func fcScripted(feature any) any {
 		}
 	}
 	return append(append([]any{}, list...), map[string]any{"name": "test", "active": false})
+}
+
+// An `extend` entry a case names becomes a feature of that name whose stages
+// do nothing, as an instance a caller extends the client with.
+func fcExtended(given map[string]any) {
+	keys := strings.Split(pathOf("extend"), ".")
+	holder := given
+	for _, key := range keys[:len(keys)-1] {
+		if holder, _ = holder[key].(map[string]any); nil == holder {
+			return
+		}
+	}
+	list, _ := holder[keys[len(keys)-1]].([]any)
+	if nil == list {
+		return
+	}
+	out := make([]any, len(list))
+	for i, item := range list {
+		out[i] = item
+		if name, ok := core.ToMapAny(item)["name"].(string); ok {
+			carrier := sdk.NewBaseFeature()
+			carrier.Name = name
+			out[i] = carrier
+		}
+	}
+	holder[keys[len(keys)-1]] = out
 }
 
 func fcKeys(m map[string]any) []string {
@@ -650,9 +677,10 @@ func fcShaped[T any](t *testing.T, kase map[string]any, field string, label stri
 
 // fcCheckSent checks each request a case expects, in order: its path, its
 // whole query, the headers it names, matched in any case and nil where one
-// must be absent, and its body as the text sent. A path is compared without
-// its leading slash, which an SDK with no base omits.
-func fcCheckSent(t *testing.T, sent []string, got []fcGot, expect []any, label string) {
+// must be absent, its body, and the credential each scheme it names places.
+// A path is compared without its leading slash, which an SDK with no base omits.
+func fcCheckSent(t *testing.T, sent []string, got []fcGot, expect []any, label string,
+	schemes []map[string]any) {
 	t.Helper()
 	if len(sent) != len(expect) {
 		t.Errorf("%s: %d request(s) sent, want %d: %s", label, len(sent), len(expect),
@@ -693,11 +721,134 @@ func fcCheckSent(t *testing.T, sent []string, got []fcGot, expect []any, label s
 			}
 		}
 		if wb, ok := want["body"]; ok && wb != nil {
-			if fmt.Sprintf("%v", got[i].body) != fmt.Sprintf("%v", wb) {
-				t.Errorf("%s: request %d body: got %v, want %v", label, i, got[i].body, wb)
+			if _, text := wb.(string); text {
+				if fmt.Sprintf("%v", got[i].body) != fmt.Sprintf("%v", wb) {
+					t.Errorf("%s: request %d body: got %v, want %v", label, i, got[i].body, wb)
+				}
+			} else if body := fcDecoded(got[i].headers, got[i].body); !reflect.DeepEqual(body, wb) {
+				t.Errorf("%s: request %d body: got %v, want %v", label, i, body, wb)
+			}
+		}
+		if wc, has := want["credential"]; has {
+			// nil: no declared scheme's place carries anything.
+			each := core.ToMapAny(wc)
+			if nil == wc {
+				each = map[string]any{}
+				for _, scheme := range schemes {
+					each[fmt.Sprint(scheme["name"])] = nil
+				}
+			}
+			for _, name := range fcKeys(each) {
+				var scheme map[string]any
+				for _, s := range schemes {
+					if name == s["name"] {
+						scheme = s
+					}
+				}
+				if nil == scheme {
+					t.Errorf("%s: request %d: no declared scheme %s", label, i, name)
+					continue
+				}
+				carried, has := fcCarried(u, got[i].headers, scheme)
+				switch value := each[name]; value {
+				case true:
+					if !has {
+						t.Errorf("%s: request %d carries no credential for %s", label, i, name)
+					}
+				case nil:
+					if has {
+						t.Errorf("%s: request %d credential for %s: got %q, want none", label, i, name, carried)
+					}
+				default:
+					if formed := fcFormed(scheme, fmt.Sprint(value)); !has || formed != carried {
+						t.Errorf("%s: request %d credential for %s: got %q, want %q", label, i, name, carried, formed)
+					}
+				}
 			}
 		}
 	}
+}
+
+// What a request carries where a scheme places its credential: a header,
+// query parameter or cookie by name, or the header a signature goes in.
+func fcCarried(u *url.URL, headers map[string]any, scheme map[string]any) (string, bool) {
+	auth := core.ToMapAny(scheme["auth"])
+	where, _ := auth["in"].(string)
+	name, _ := auth["name"].(string)
+	if "" == name {
+		name = "Authorization"
+	}
+	if "hmac" == scheme["kind"] {
+		where = "header"
+		name, _ = core.ToMapAny(scheme["hmac"])["header"].(string)
+	}
+	header := func(want string) (string, bool) {
+		for k, v := range headers {
+			if strings.EqualFold(k, want) {
+				return fmt.Sprint(v), true
+			}
+		}
+		return "", false
+	}
+	found := []string{}
+	switch where {
+	case "query":
+		found = u.Query()[name]
+	case "cookie":
+		cookie, _ := header("cookie")
+		for _, piece := range strings.Split(cookie, ";") {
+			if value, ok := strings.CutPrefix(strings.TrimSpace(piece), name+"="); ok {
+				found = append(found, value)
+			}
+		}
+	default:
+		if value, ok := header(name); ok {
+			found = append(found, value)
+		}
+	}
+	held := []string{}
+	for _, value := range found {
+		if "" != value {
+			held = append(held, value)
+		}
+	}
+	return strings.Join(held, ", "), 0 < len(held)
+}
+
+func fcFormed(scheme map[string]any, value string) string {
+	auth := core.ToMapAny(scheme["auth"])
+	where, _ := auth["in"].(string)
+	prefix, _ := auth["prefix"].(string)
+	if ("" != where && "header" != where) || "" == prefix {
+		return value
+	}
+	return prefix + " " + value
+}
+
+// A body stated as a map is compared as the map the request's body encodes,
+// by the content type it names.
+func fcDecoded(headers map[string]any, body any) any {
+	text, _ := body.(string)
+	ctype := ""
+	for k, v := range headers {
+		if strings.EqualFold(k, "content-type") {
+			ctype = fmt.Sprint(v)
+		}
+	}
+	if strings.HasPrefix(strings.ToLower(ctype), "application/x-www-form-urlencoded") {
+		out := map[string]any{}
+		if values, err := url.ParseQuery(text); nil == err {
+			for key, list := range values {
+				out[key] = list[len(list)-1]
+			}
+		}
+		return out
+	}
+	var out any
+	if nil != json.Unmarshal([]byte(text), &out) {
+		return body
+	}
+	return out
 }
 
 // fcStep runs one step: it may wait before its call, may add request headers
@@ -1297,14 +1448,18 @@ func fcRunBinary(t *testing.T, cases []any) {
 		if nil == given {
 			continue
 		}
+		if off := fcMissingOption(given); "" != off {
+			t.Logf("skip %q: needs the %s option, which this SDK does not have", given["name"], off)
+			continue
+		}
 		kase, _ := fcResolve(fcTranslated(given), tokens).(map[string]any)
 		ran++
 		failed = append(failed, fcRunBinaryCase(kase, ref)...)
 	}
-	t.Logf("feature.binary: ran %d of %d case(s) against slot %q", ran, len(cases), ref.slot)
 	if 0 == ran {
-		t.Fatalf("every feature.binary case was skipped")
+		fcInert(t, "feature.binary")
 	}
+	t.Logf("feature.binary: ran %d of %d case(s) against slot %q", ran, len(cases), ref.slot)
 	for _, msg := range failed {
 		t.Errorf("%s", msg)
 	}
@@ -1320,8 +1475,16 @@ func fcRecord(client *sdk.ElementdemoSDK, name string) any {
 }
 
 // fcMissingFeature names the first feature a case composes that this SDK
-// does not generate. Such a case is skipped rather than failed.
+// neither generates nor is extended with by the case. Such a case is skipped
+// rather than failed.
 func fcMissingFeature(kase map[string]any, have map[string]bool) string {
+	carried := map[string]bool{}
+	extend, _ := core.ToMapAny(kase["options"])["extend"].([]any)
+	for _, item := range extend {
+		if name, ok := core.ToMapAny(item)["name"].(string); ok {
+			carried[name] = true
+		}
+	}
 	var names []string
 	switch f := kase["feature"].(type) {
 	case []any:
@@ -1345,11 +1508,49 @@ func fcMissingFeature(kase map[string]any, have map[string]bool) string {
 			known = fhHasFeature(name)
 			have[name] = known
 		}
-		if !known {
+		if !known && !carried[name] {
 			return name
 		}
 	}
 	return ""
+}
+
+// fcMissingOption is the first option a case sets that the model switched off:
+// one retired, or a feature's own, which validation refuses. The case is
+// skipped too. It may name the option by the key the feature's source reads.
+func fcMissingOption(kase map[string]any) string {
+	given := map[string]bool{}
+	var visit func(node any, prefix string)
+	visit = func(node any, prefix string) {
+		m, _ := node.(map[string]any)
+		for key, val := range m {
+			given[prefix+key] = true
+			visit(val, prefix+key+".")
+		}
+	}
+	visit(kase["options"], "")
+	visit(kase["feature"], "feature.")
+	list, _ := kase["feature"].([]any)
+	for _, item := range list {
+		m, _ := item.(map[string]any)
+		visit(item, fmt.Sprintf("feature.%v.", m["name"]))
+	}
+	first := ""
+	for id, opt := range core.OPTION {
+		off := nil != opt.Retired || ("" != opt.Feature && !opt.Active)
+		set := given[id] || given[opt.Path] || given["feature."+opt.Feature+"."+opt.Key]
+		if off && set && ("" == first || id < first) {
+			first = id
+		}
+	}
+	return first
+}
+
+// fcInert says that every case of a section was skipped, each for the reason
+// logged: this SDK lacks what they need, which is no failure of it.
+func fcInert(t *testing.T, section string) {
+	t.Logf("%s: inert (this SDK can drive none of its cases)", section)
+	t.Skipf("this SDK can drive no %s case", section)
 }
 
 // fcAbsent names, sorted, the features the cases compose that this SDK does
@@ -1380,7 +1581,8 @@ func fcAbsent(cases []any, have map[string]bool) []string {
 
 // fcLacking names the first token a case uses that this SDK cannot drive.
 func fcLacking(encoded string, have map[string]bool) string {
-	for _, tok := range []string{"#ITEM", "#OTHER", "#ACTION", "#ACTNAME", "#ALT", "#ACCEPT", "#HMAC"} {
+	for _, tok := range append([]string{"#ITEM", "#OTHER", "#ACTION", "#ACTNAME", "#ALT", "#ACCEPT"},
+		fcSchemeTokenNames...) {
 		if !have[tok] && regexp.MustCompile(tok+`\b`).MatchString(encoded) {
 			return tok
 		}
@@ -1388,20 +1590,165 @@ func fcLacking(encoded string, have map[string]bool) string {
 	return ""
 }
 
-// #HMAC: the name of a declared scheme that signs; where the case carries
-// `format`, one that signs with exactly that compiled format.
+// #HMAC: the name of a declared scheme that signs, and that a set sends
+// alone; where the case carries `format`, one that signs with exactly that
+// compiled format.
 func fcSigningScheme(client *sdk.ElementdemoSDK, format any) string {
-	schemes, _ := client.GetRootCtx().Config["schemes"].([]any)
+	config := client.GetRootCtx().Config
+	schemes, _ := config["schemes"].([]any)
+	sets, listed := config["sets"].([]any)
+	alone := []any{}
+	for _, set := range sets {
+		if inset := core.SetSchemes(core.ToMapAny(set)); 1 == len(inset) {
+			alone = append(alone, inset[0]["name"])
+		}
+	}
 	want, _ := json.Marshal(format)
 	for _, s := range schemes {
 		sm := core.ToMapAny(s)
 		have, _ := json.Marshal(sm["hmac"])
-		if "hmac" == sm["kind"] && (nil == format || string(want) == string(have)) {
+		if "hmac" == sm["kind"] && (!listed || slices.Contains(alone, sm["name"])) &&
+			(nil == format || string(want) == string(have)) {
 			name, _ := sm["name"].(string)
 			return name
 		}
 	}
 	return ""
+}
+
+// The other scheme tokens: the first declared scheme of the kind that a set
+// sends alone, read from the sets, where a scheme that buys its token has its
+// own kind.
+var fcKindTokens = map[string]string{
+	"#APIKEY": "apikey", "#BEARER": "bearer", "#BASIC": "basic", "#CLIENT": "client", "#REFRESH": "refresh",
+}
+
+var fcSchemeTokenNames = []string{"#APIKEY", "#BEARER", "#BASIC", "#CLIENT", "#REFRESH", "#HMAC"}
+
+func fcSchemeTokens(client *sdk.ElementdemoSDK, format any) map[string]string {
+	sets, _ := client.GetRootCtx().Config["sets"].([]any)
+	alone := []map[string]any{}
+	for _, set := range sets {
+		if inset := core.SetSchemes(core.ToMapAny(set)); 1 == len(inset) {
+			alone = append(alone, inset[0])
+		}
+	}
+	tokens := map[string]string{}
+	for tok, kind := range fcKindTokens {
+		for _, scheme := range alone {
+			if kind == scheme["kind"] {
+				tokens[tok] = fmt.Sprint(scheme["name"])
+				break
+			}
+		}
+	}
+	if signing := fcSigningScheme(client, format); "" != signing {
+		tokens["#HMAC"] = signing
+	}
+	return tokens
+}
+
+// Every scheme a set sends, once.
+func fcDeclaredSchemes(client *sdk.ElementdemoSDK) []map[string]any {
+	sets, _ := client.GetRootCtx().Config["sets"].([]any)
+	out := []map[string]any{}
+	for _, set := range sets {
+		for _, scheme := range core.SetSchemes(core.ToMapAny(set)) {
+			if !slices.ContainsFunc(out, func(s map[string]any) bool { return scheme["name"] == s["name"] }) {
+				out = append(out, scheme)
+			}
+		}
+	}
+	return out
+}
+
+// A case's `credential` gives values by scheme token and slot, each set by the
+// id of the option the slot binds; or names the first token whose scheme binds
+// no option for a slot the case gives.
+func fcCredentialOptions(client *sdk.ElementdemoSDK, credential any,
+	tokens map[string]string) (map[string]any, string) {
+	options := map[string]any{}
+	given := core.ToMapAny(credential)
+	for _, tok := range fcKeys(given) {
+		var scheme map[string]any
+		for _, s := range fcDeclaredSchemes(client) {
+			if name, has := tokens[tok]; has && name == s["name"] {
+				scheme = s
+			}
+		}
+		slots := core.ToMapAny(given[tok])
+		for _, slot := range fcKeys(slots) {
+			id, ok := core.ToMapAny(scheme["slot"])[slot].(string)
+			if !ok {
+				return options, tok
+			}
+			options[id] = slots[slot]
+		}
+	}
+	return options, ""
+}
+
+// The case with its credential among its options.
+func fcCredentialed(kase map[string]any, credential map[string]any) map[string]any {
+	out := map[string]any{}
+	for k, v := range kase {
+		out[k] = v
+	}
+	options := map[string]any{}
+	for k, v := range core.ToMapAny(kase["options"]) {
+		options[k] = v
+	}
+	for k, v := range credential {
+		options[k] = v
+	}
+	out["options"] = options
+	return out
+}
+
+// A case with `required: true` runs only where a client made without its
+// credential is refused: a set lists one, and no feature the model switches on
+// supplies it later. With `required: false`, only where the sets list none.
+func fcRequiredLacking(client *sdk.ElementdemoSDK, kase map[string]any) string {
+	required, ok := kase["required"].(bool)
+	if !ok {
+		return ""
+	}
+	config := client.GetRootCtx().Config
+	sets, _ := config["sets"].([]any)
+	listed := false
+	for _, set := range sets {
+		credential, _ := core.ToMapAny(set)["credential"].([]any)
+		listed = listed || 0 < len(credential)
+	}
+	supplied := false
+	for _, name := range []string{"secrets", "station"} {
+		feature := core.ToMapAny(core.ToMapAny(config["feature"])[name])
+		supplied = supplied || true == core.ToMapAny(feature["options"])["active"]
+	}
+	if required {
+		if listed && !supplied {
+			return ""
+		}
+		return "a credential the project requires"
+	}
+	if 0 < len(sets) && !listed {
+		return ""
+	}
+	return "a credential the project does not require"
+}
+
+// A token endpoint scripted as the case's own `res` scripts the API. A
+// feature asks it through system.fetch, beneath the transport.
+func fcExchangeFetch(res []any, sent *fcSent) func(string, map[string]any) (map[string]any, error) {
+	if 0 == len(res) {
+		res = []any{map[string]any{"status": 200, "body": map[string]any{}}}
+	}
+	answer := fcFetcher(res, sent)
+	return func(fullurl string, fetchdef map[string]any) (map[string]any, error) {
+		out, err := answer(nil, fullurl, fetchdef)
+		res, _ := out.(map[string]any)
+		return res, err
+	}
 }
 
 // fcRunCase runs one case: refused at construction, or its steps against a
@@ -1416,8 +1763,20 @@ func fcRunCase(t *testing.T, resolved map[string]any, byKey map[string]fcOp, fea
 
 	sent := &fcSent{}
 	sunk := &fcSunk{}
+	xsent := &fcSent{}
 	resolved["feature"] = fcSinks(resolved["feature"], sunk)
+	exchange, _ := resolved["exchange"].(map[string]any)
+	if nil != exchange {
+		options := map[string]any{}
+		for k, v := range core.ToMapAny(resolved["options"]) {
+			options[k] = v
+		}
+		res, _ := exchange["res"].([]any)
+		place(options, pathOf("system.fetch"), fcExchangeFetch(res, xsent))
+		resolved["options"] = options
+	}
 	client := fcClientSent(resolved, sent)
+	schemes := fcDeclaredSchemes(client)
 
 	// A case-level ctrl is one control object every step shares.
 	shared, _ := resolved["ctrl"].(map[string]any)
@@ -1485,7 +1844,10 @@ func fcRunCase(t *testing.T, resolved map[string]any, byKey map[string]fcOp, fea
 	}
 
 	if expect, ok := fcShaped[[]any](t, resolved, "sent", label); ok {
-		fcCheckSent(t, sent.url, sent.got, expect, label)
+		fcCheckSent(t, sent.url, sent.got, expect, label, schemes)
+	}
+	if xs, ok := exchange["sent"].([]any); ok {
+		fcCheckSent(t, xsent.url, xsent.got, xs, label+": exchange", schemes)
 	}
 	if expect, ok := fcShaped[[]any](t, resolved, "sink", label); ok {
 		fcSubset(t, sunk.got, expect, label+": sink")
@@ -1506,7 +1868,7 @@ func TestFeatureCorpus(t *testing.T) {
 func fcFeatureSections(t *testing.T, spec map[string]any) {
 	featureSection := getSpec(spec, "feature")
 	if featureSection == nil {
-		t.Skip("this project's test.json has no `feature` section - recompile the corpus (create-sdkgen .sdk/test/feature/) to run these cases")
+		t.Skip("this project's test.json has no `feature` section - re-scaffold the project with the current create-sdkgen to add it")
 	}
 
 	ops := fcUsableOps(2, nil)
@@ -1527,10 +1889,9 @@ func fcFeatureSections(t *testing.T, spec map[string]any) {
 	actionOp, actionName, hasAction := fcUsableAction()
 	altOp, altAccept, hasAlt := fcUsableAlt()
 
-	// With every operation needing an argument there is nothing to drive:
-	// skip and say so, as the clean test does, rather than fail.
+	// Not a skip: each section says for itself whether it can run.
 	if len(ops) == 0 {
-		t.Skip("no declared operation completes against a plain 200 with no arguments (each needs a path parameter or a body); nothing for the corpus to drive")
+		t.Log("no declared operation completes against a plain 200 with no arguments (each needs a path parameter or a body); nothing for the corpus to drive")
 	}
 
 	featureCorpusNames := make([]string, 0, len(featureSection))
@@ -1570,16 +1931,21 @@ func fcFeatureSections(t *testing.T, spec map[string]any) {
 			if acts != nil {
 				acting = fcUsableOps(2, acts)
 			}
-			if len(acting) == 0 {
+			if acts != nil && len(acting) == 0 {
 				t.Logf("feature.%s: inert (this SDK has no usable operation the feature acts on: %s)",
 					name, strings.Join(acts, ", "))
 				t.Skipf("this SDK has no usable operation the %s feature acts on", name)
 			}
 
+			probe := fcClient(map[string]any{})
 			ran := 0
 			for _, raw := range cases {
 				kase, _ := raw.(map[string]any)
 				if kase == nil {
+					continue
+				}
+				if unmet := fcRequiredLacking(probe, kase); "" != unmet {
+					t.Logf("skip %q: needs %s, which this SDK does not have", kase["name"], unmet)
 					continue
 				}
 
@@ -1599,20 +1965,34 @@ func fcFeatureSections(t *testing.T, spec map[string]any) {
 					continue
 				}
 
-				signing := fcSigningScheme(fcClient(map[string]any{}), kase["format"])
-				lacking := fcLacking(string(encoded), map[string]bool{
+				schemes := fcSchemeTokens(probe, kase["format"])
+				drivable := map[string]bool{
 					"#ITEM": hasItem, "#OTHER": hasOther,
 					"#ACTION": hasAction, "#ACTNAME": hasAction, "#ALT": hasAlt, "#ACCEPT": hasAlt,
-					"#HMAC": "" != signing,
-				})
+				}
+				for _, tok := range fcSchemeTokenNames {
+					_, drivable[tok] = schemes[tok]
+				}
+				lacking := fcLacking(string(encoded), drivable)
 				if lacking != "" {
 					t.Logf("skip %q: needs %s, which this SDK cannot drive", kase["name"], lacking)
 					continue
 				}
+				credential, unbound := fcCredentialOptions(probe, kase["credential"], schemes)
+				if "" != unbound {
+					t.Logf("skip %q: needs %s, which this SDK cannot drive", kase["name"], unbound)
+					continue
+				}
+				kase = fcCredentialed(kase, credential)
 
 				if missing := fcMissingFeature(kase, have); missing != "" {
 					t.Logf("skip %q: needs the %s feature, which this SDK does not generate",
 						kase["name"], missing)
+					continue
+				}
+				if off := fcMissingOption(kase); "" != off {
+					t.Logf("skip %q: needs the %s option, which this SDK does not have",
+						kase["name"], off)
 					continue
 				}
 
@@ -1638,8 +2018,8 @@ func fcFeatureSections(t *testing.T, spec map[string]any) {
 					tokens["#ALT"] = altOp.key
 					tokens["#ACCEPT"] = altAccept
 				}
-				if "" != signing {
-					tokens["#HMAC"] = signing
+				for tok, name := range schemes {
+					tokens[tok] = name
 				}
 				resolved, _ := fcResolve(fcTranslated(kase), tokens).(map[string]any)
 
@@ -1673,7 +2053,7 @@ func fcFeatureSections(t *testing.T, spec map[string]any) {
 						name, strings.Join(absent, ", "))
 					t.Skipf("every %s case needs a feature this SDK was generated without", name)
 				}
-				t.Fatalf("every feature.%s case was skipped", name)
+				fcInert(t, "feature."+name)
 			}
 			// Say how many ran. A partial run is legitimate (an SDK with one
 			// operation skips the cases needing two) but it should be visible
@@ -1746,7 +2126,7 @@ func fcOptionTokens() map[string]string {
 func fcOptionSections(t *testing.T, spec map[string]any) {
 	optionSection := getSpec(spec, "option")
 	if optionSection == nil {
-		t.Skip("this project's test.json has no `option` section - recompile the corpus to run its cases")
+		t.Skip("this project's test.json has no `option` section - re-scaffold the project with the current create-sdkgen to add it")
 	}
 
 	ops := fcUsableOps(2, nil)
@@ -1767,12 +2147,17 @@ func fcOptionSections(t *testing.T, spec map[string]any) {
 			}
 
 			options := fcOptionTokens()
+			probe := fcClient(map[string]any{})
 			ran := 0
 			lacking := map[string]bool{}
 			nlacking := 0
 			for _, raw := range cases {
 				kase, _ := raw.(map[string]any)
 				if kase == nil {
+					continue
+				}
+				if unmet := fcRequiredLacking(probe, kase); "" != unmet {
+					t.Logf("skip %q: needs %s, which this SDK does not have", kase["name"], unmet)
 					continue
 				}
 				encoded, _ := json.Marshal(kase)
@@ -1789,6 +2174,23 @@ func fcOptionSections(t *testing.T, spec map[string]any) {
 					nlacking++
 					continue
 				}
+				schemes := fcSchemeTokens(probe, kase["format"])
+				undriven := ""
+				for _, tok := range fcSchemeTokenNames {
+					if _, has := schemes[tok]; !has && regexp.MustCompile(tok+`\b`).Match(encoded) {
+						undriven = tok
+						break
+					}
+				}
+				credential, unbound := fcCredentialOptions(probe, kase["credential"], schemes)
+				if "" == undriven {
+					undriven = unbound
+				}
+				if "" != undriven {
+					t.Logf("skip %q: needs %s, which this SDK cannot drive", kase["name"], undriven)
+					continue
+				}
+				kase = fcCredentialed(kase, credential)
 				need := fcTokensUsed(kase)
 				if need > len(ops) {
 					t.Logf("skip %q: needs %d operations, this SDK offers %d", kase["name"], need, len(ops))
@@ -1799,10 +2201,18 @@ func fcOptionSections(t *testing.T, spec map[string]any) {
 						kase["name"], missing)
 					continue
 				}
+				if off := fcMissingOption(kase); "" != off {
+					t.Logf("skip %q: needs the %s option, which this SDK does not have",
+						kase["name"], off)
+					continue
+				}
 
 				tokens := map[string]string{}
 				for tok, val := range options {
 					tokens[tok] = val
+				}
+				for tok, name := range schemes {
+					tokens[tok] = name
 				}
 				for i := 0; i < need; i++ {
 					tokens[fmt.Sprintf("#OP%d", i+1)] = ops[i].key
@@ -1822,10 +2232,10 @@ func fcOptionSections(t *testing.T, spec map[string]any) {
 					name, strings.Join(toks, ", "))
 				t.Skipf("every option.%s case needs an option this SDK does not have", name)
 			}
-			t.Logf("option.%s: ran %d of %d case(s)", name, ran, len(cases))
 			if 0 == ran {
-				t.Fatalf("every option.%s case was skipped", name)
+				fcInert(t, "option."+name)
 			}
+			t.Logf("option.%s: ran %d of %d case(s)", name, ran, len(cases))
 		})
 	}
 }

@@ -899,6 +899,12 @@ function skipWithout(name) {
                 await h.op({ op: 'load' });
                 (0, node_assert_1.strictEqual)(rec.calls[0].fetchdef.proxy, undefined);
             });
+            (0, node_test_1.test)('an empty url is no url', async () => {
+                const rec = recordingServer();
+                const h = (0, harness_1.makeClient)({ features: [{ name: 'proxy', options: { url: '', noProxy: [] } }], server: rec.server });
+                await h.op({ op: 'load' });
+                (0, node_assert_1.strictEqual)('proxy' in rec.calls[0].fetchdef, false);
+            });
             (0, node_test_1.test)('fromEnv reads HTTPS_PROXY', async () => {
                 const prev = process.env.HTTPS_PROXY;
                 process.env.HTTPS_PROXY = 'http://env-proxy:8080';
@@ -914,6 +920,30 @@ function skipWithout(name) {
                     }
                     else {
                         process.env.HTTPS_PROXY = prev;
+                    }
+                }
+            });
+            (0, node_test_1.test)('fromEnv fills an empty option', async () => {
+                const prev = { HTTPS_PROXY: process.env.HTTPS_PROXY, NO_PROXY: process.env.NO_PROXY };
+                Object.assign(process.env, { HTTPS_PROXY: 'http://env-proxy:8080', NO_PROXY: 'api.test' });
+                try {
+                    for (const [noProxy, expected] of [[[], undefined], [['other.test'], 'http://env-proxy:8080']]) {
+                        const rec = recordingServer();
+                        const h = (0, harness_1.makeClient)({
+                            features: [{ name: 'proxy', options: { fromEnv: true, url: '', noProxy } }], server: rec.server
+                        });
+                        await h.op({ op: 'load' });
+                        (0, node_assert_1.strictEqual)(rec.calls[0].fetchdef.proxy, expected);
+                    }
+                }
+                finally {
+                    for (const [k, v] of Object.entries(prev)) {
+                        if (null == v) {
+                            delete process.env[k];
+                        }
+                        else {
+                            process.env[k] = v;
+                        }
                     }
                 }
             });

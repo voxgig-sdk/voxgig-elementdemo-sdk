@@ -20,6 +20,7 @@ import type {
   ElementLoadMatch,
   ElementListMatch,
   ElementCreateData,
+  ElementCreateAction,
   ElementUpdateData,
   ElementRemoveMatch,
 } from '../ElementdemoTypes'
@@ -303,7 +304,7 @@ class ElementEntity extends ElementdemoEntityBase<Element, ElementMatch> {
 
 
 
-  async create(this: any, reqdata?: ElementCreateData, ctrl?: Control): Promise<ElementEntity> {
+  async create(this: any, reqdata?: ElementCreateData | ElementCreateAction, ctrl?: Control): Promise<ElementEntity> {
 
     const utility = this._utility
     const {
