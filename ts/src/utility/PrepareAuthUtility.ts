@@ -2,107 +2,195 @@
 import { Context, Spec } from '../types'
 import { callArgs } from './ParamUtility'
 import {
-  OPTION, authScheme, option, optionAt, secretsActive, slotOption,
+  OPTION, declaredSet, featureOption, heldOption, option, optionAt, secretsActive, slotId,
 } from './OptionUtility'
 
 
-const CRED_name = 'authorization'
+type Placement = { where: string, declared: string, name: string, prefix: string }
 
-// The client's `auth.name` option, when set, replaces the name the API declares.
-function credName(name: any): string {
-  return 'string' === typeof name && '' !== name ? name.toLowerCase() : CRED_name
+
+// Where a scheme sends its credential, and under what name. A set of one
+// scheme takes the client's auth.name and auth.prefix options, beneath which
+// make-options sets the scheme's own.
+function placement(ctx: Context, scheme: any, lone: boolean): Placement {
+  const where: string = scheme?.auth?.in ?? 'header'
+  const fold = (name: string) => 'header' === where ? name.toLowerCase() : name
+  const declared = fold(String(scheme?.auth?.name ?? ''))
+  const asked = lone ? option(ctx, OPTION['auth.name']) : undefined
+  const prefix = lone ? option(ctx, OPTION['auth.prefix']) : scheme?.auth?.prefix
+  return {
+    where, declared,
+    name: 'string' === typeof asked && '' !== asked ? fold(asked) : declared,
+    prefix: 'string' === typeof prefix ? prefix : '',
+  }
 }
 
 
-
-// A header the caller set under the scheme's name in another case is not
-// cleared, and goes out.
-function ownSpelled(ctx: Context, headers: any): boolean {
-  const named = [CRED_name, credName(option(ctx, OPTION['auth.name']))]
-  return Object.keys(headers ?? {}).some((key) => named.includes(key.toLowerCase()))
+// The names a scheme's credential may sit under: the declared one and the
+// client's own; a signature's header, which the hmac feature writes.
+function names(ctx: Context, scheme: any, lone: boolean): { where: string, name: string }[] {
+  if ('hmac' === scheme?.kind) {
+    const name = scheme.hmac?.header
+    return 'string' === typeof name && '' !== name ? [{ where: 'header', name: name.toLowerCase() }] : []
+  }
+  const at = placement(ctx, scheme, lone)
+  return [{ where: at.where, name: at.declared }, { where: at.where, name: at.name }]
 }
 
-// Whether a credential went onto this request under the scheme's name, kept on
-// the call's context for the error a 401 or 403 becomes. None where the secrets
-// feature places the credential, later and perhaps on another thread.
-function credentialMark(ctx: Context, sent: boolean): void {
-  if (null == ctx.out || secretsActive(ctx) || (!sent && ownSpelled(ctx, ctx.spec?.headers))) {
+
+// Sets the credential under a name, or with none removes it.
+function place(ctx: Context, where: string, name: string, value: any): void {
+  const struct = ctx.utility.struct
+  const spec: any = ctx.spec
+
+  if (null == value) {
+    struct.delprop(spec.headers, name)
+  }
+  else {
+    struct.setprop(spec.headers, name, value)
+  }
+}
+
+
+// What a scheme sends: the secrets feature's value for its record, else the option's.
+function credential(ctx: Context, scheme: any): any {
+  return heldOption(ctx, slotId(scheme))
+}
+
+
+// The header names of a set's schemes, declared and the client's own.
+function headerNames(ctx: Context, schemes: any[]): string[] {
+  return schemes.flatMap((scheme) => names(ctx, scheme, 1 === schemes.length))
+    .filter((at) => 'header' === at.where).map((at) => at.name)
+}
+
+
+// A call's own header under a scheme's name is the caller's credential: each
+// is registered, since a redirect to another origin drops what the registry knows.
+function ownHeaders(ctx: Context, schemes: any[]): string[] {
+  const named = headerNames(ctx, schemes)
+  const own: string[] = []
+  const keep = (name: string, val: any) => {
+    if (null != val && named.includes(name)) {
+      own.push(name)
+      ctx.utility.cleanAdd(ctx, ctx.utility.struct.stringify(val))
+    }
+  }
+  for (const arg of callArgs(ctx, 'header')) keep(arg.wire.toLowerCase(), arg.val)
+  const call = ctx.ctrl?.headers
+  for (const key of Object.keys(call ?? {})) keep(key.toLowerCase(), call[key])
+  return own
+}
+
+
+// The header names the request carries before this step places a credential:
+// a caller's header under a scheme's name in another case is not cleared, and
+// goes out.
+function carriedHeaders(ctx: Context): string[] {
+  return Object.keys(ctx.spec?.headers ?? {}).map((key) => key.toLowerCase())
+}
+
+
+// Whether the set's credential went onto this request, kept on the call's
+// context for the error a 401 or 403 becomes, with the feature it needed and
+// lacked. A scheme this step did not place counts as sent where the caller's
+// own header carries it, and with every one so carried there is no mark. None
+// where the secrets or station feature places the credential, later and
+// perhaps on another thread.
+function credentialMark(ctx: Context, set: any, lacking: any[], carried: string[],
+  feature?: string): void {
+  if (null == ctx.out || secretsActive(ctx)) {
     return
   }
-  const listed = authScheme(ctx)?.needs ?? ctx.config?.needs
-  const needs: string[] = Array.isArray(listed) ? [...listed] : []
-  ctx.out.credential = sent ? { sent } : {
-    sent, off: false === option(ctx, OPTION['auth.active']), needs,
-    unset: needs.filter((need) => 'string' !== typeof optionAt(ctx, need) || '' === optionAt(ctx, need)),
+  const lone = 1 === (Array.isArray(set?.scheme) ? set.scheme.length : 0)
+  const missing = lacking.filter((scheme) => !names(ctx, scheme, lone)
+    .some((at) => 'header' === at.where && carried.includes(at.name)))
+  if (0 === missing.length) {
+    if (0 === lacking.length) {
+      ctx.out.credential = { sent: true }
+    }
+    return
+  }
+  const path = (id: string) => OPTION[id]?.path ?? id
+  const needs: string[] = (Array.isArray(set?.option) ? set.option : []).map(path)
+  const theirs: string[] = missing.flatMap((scheme) => Object.values<string>(scheme?.slot ?? {}).map(path))
+  ctx.out.credential = {
+    sent: false, off: false === option(ctx, OPTION['auth.active']), needs,
+    unset: needs.filter((need) => theirs.includes(need) &&
+      ('string' !== typeof optionAt(ctx, need) || '' === optionAt(ctx, need))),
+    ...(null == feature ? {} : { feature }),
   }
 }
 
 
 function prepareAuth(ctx: Context): Spec | Error {
-  const utility = ctx.utility
-
-  const struct = utility.struct
-  const getprop = struct.getprop
-  const setprop = struct.setprop
-  const delprop = struct.delprop
-
-  const client = ctx.client
   const spec = ctx.spec
 
   if (null == spec) {
     return ctx.error('auth_no_spec', 'Expected context spec property to be defined.')
   }
 
-  const headers = spec.headers
+  const set = declaredSet(ctx)
+  const schemes: any[] = Array.isArray(set?.scheme) ? set.scheme : []
+  const lone = 1 === schemes.length
+  const off = false === option(ctx, OPTION['auth.active'])
+  const own: string[] = ownHeaders(ctx, schemes)
 
-  const named = [CRED_name, credName(option(ctx, OPTION['auth.name']))]
-  const own = callArgs(ctx, 'header')
-    .filter((arg) => null != arg.val && named.includes(arg.wire.toLowerCase()))
-    .map((arg) => arg.val)
-  // A call's own header of that name is the caller's credential too.
-  const call = ctx.ctrl?.headers
-  for (const key of Object.keys(call ?? {})) {
-    if (null != call[key] && named.includes(key.toLowerCase())) own.push(call[key])
-  }
-  if (0 < own.length) {
-    // A redirect to another origin drops what the registry knows.
-    for (const val of own) utility.cleanAdd(ctx, struct.stringify(val))
-    credentialMark(ctx, true)
-    return spec
-  }
-
-  // A client with auth switched off sends no credential.
-  if (false === option(ctx, OPTION['auth.active'])) {
-    delprop(headers, CRED_name)
-    credentialMark(ctx, false)
-    return spec
+  // Every name the API's first set and this set send under is this step's,
+  // and what it does not send there goes: a credential left under one would
+  // travel beside the set's.
+  for (const scheme of [...(ctx.config?.sets?.[0]?.scheme ?? []), ...schemes]) {
+    for (const at of names(ctx, scheme, lone && schemes.includes(scheme))) {
+      if (!('header' === at.where && own.includes(at.name))) {
+        place(ctx, at.where, at.name, undefined)
+      }
+    }
   }
 
-  const scheme = authScheme(ctx)
+  const carried: string[] = carriedHeaders(ctx)
+  // A call's own header under the scheme's name is its credential.
+  const ownCarries = (scheme: any) =>
+    names(ctx, scheme, lone).some((at) => 'header' === at.where && own.includes(at.name))
 
-  const prefix = option(ctx, OPTION['auth.prefix'])
-  const name = credName(option(ctx, OPTION['auth.name']))
+  // A client with auth switched off sends no credential, and is marked
+  // before its set is read.
+  let marked = off
+  const lacking: any[] = off ? schemes.filter((scheme) => !ownCarries(scheme)) : []
+  let feature: string | undefined = undefined
+  for (const scheme of off ? [] : schemes) {
+    if (ownCarries(scheme)) {
+      marked = true
+      continue
+    }
 
-  // A credential left under the declared name would travel beside the renamed one.
-  if (CRED_name !== name) {
-    delprop(headers, CRED_name)
+    // The hmac feature writes the signature on each attempt, after this step.
+    if ('hmac' === scheme.kind) {
+      if (true !== featureOption(ctx, 'hmac', 'active')) {
+        marked = true
+        lacking.push(scheme)
+        feature = feature ?? 'hmac'
+      }
+      continue
+    }
+
+    marked = true
+    const at = placement(ctx, scheme, lone)
+    const cred = credential(ctx, scheme)
+    if (null == cred || '' === cred) {
+      lacking.push(scheme)
+      // A token is bought by the secrets feature where the caller holds none.
+      feature = feature ?? ('secrets' === scheme.feature ? 'secrets' : undefined)
+    }
+    else {
+      // A raw credential (empty prefix, e.g. an apiKey scheme) goes in as-is;
+      // only a non-empty prefix (Bearer/Basic/OAuth) is space-joined.
+      place(ctx, at.where, at.name, 'header' === at.where && '' !== at.prefix ? at.prefix + ' ' + cred : cred)
+    }
   }
 
-  // The secrets feature holds what it resolved or bought; the options hold what the caller set.
-  const held = client._secrets?.credential()
-  const cred = null == held || '' === held ? slotOption(ctx, scheme) : held
-
-  const sent = !(null == cred || '' === cred)
-  if (sent) {
-    // A raw credential (empty prefix, e.g. an apiKey scheme) must go in
-    // as-is; only a non-empty prefix (Bearer/Basic/OAuth) is space-joined.
-    setprop(headers, name, prefix ? prefix + ' ' + cred : cred)
+  if (marked) {
+    credentialMark(ctx, set, lacking, carried, feature)
   }
-  else {
-    delprop(headers, name)
-  }
-
-  credentialMark(ctx, sent)
   return spec
 }
 

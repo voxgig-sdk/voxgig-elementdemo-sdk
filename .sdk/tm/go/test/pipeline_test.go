@@ -535,6 +535,24 @@ func TestPipelinePrepareBody(t *testing.T) {
 	})
 }
 
+// With no origin in the base, a path that starts with // names a host.
+func TestPipelineMakeUrlFollowedLink(t *testing.T) {
+	client, utility := plClient(t, nil)
+	for _, c := range [][3]string{
+		{"http://h", "/v1//a", "http://h/v1//a"},
+		{"http://h", "//other.test/a", "http://h//other.test/a"},
+		{"", "//other.test/a", "/other.test/a"},
+	} {
+		ctx := plCtx(client, utility, nil)
+		ctx.Spec = sdk.NewSpec(map[string]any{"base": c[0], "path": c[1]})
+		ctx.Spec.Followed = true
+		ctx.Result = sdk.NewResult(map[string]any{})
+		if url, err := utility.MakeUrl(ctx); err != nil || c[2] != url {
+			t.Errorf("base %q, path %q: got %q (%v), want %q", c[0], c[1], url, err, c[2])
+		}
+	}
+}
+
 func TestPipelineDoneMakeError(t *testing.T) {
 	client, utility := plClient(t, nil)
 
@@ -925,6 +943,11 @@ func plAuthAnyCredential(t *testing.T) *plAuthCred {
 }
 
 func TestPipelinePrepareAuth(t *testing.T) {
+	// A first set of several schemes places each where the API declares it, and
+	// takes no auth.prefix.
+	if sets := configSets(); 0 < len(sets) && 1 < len(core.SetSchemes(sets[0])) {
+		t.Skip("the first set of this SDK sends several schemes, each placed where the API declares it")
+	}
 
 	t.Run("guards-missing-spec", func(t *testing.T) {
 		client, utility := plClient(t, credential("K"))

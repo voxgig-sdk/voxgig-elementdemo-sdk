@@ -12,6 +12,9 @@ exports.pathOf = pathOf;
 exports.place = place;
 exports.renamedText = renamedText;
 exports.schemeOf = schemeOf;
+exports.setIds = setIds;
+exports.setOf = setOf;
+exports.settingPath = settingPath;
 exports.signed = signed;
 exports.slotIds = slotIds;
 exports.translated = translated;
@@ -28,9 +31,10 @@ const TO_PATH = MOVED.map((entry) => [entry.home, entry.path]).sort(deepest);
 const TO_HOME = MOVED.map((entry) => [entry.path, entry.home]).sort(deepest);
 const plain = (val) => null != val && 'object' === typeof val &&
     [Object.prototype, null].includes(Object.getPrototypeOf(val));
-// The option ids the first scheme binds, a key or user slot before a secret.
+// The option ids the first set binds, a key or user slot before a secret.
 const SLOTS = ['key', 'token', 'user', 'id', 'pass', 'secret'];
-const BOUND = slotIds((__1.config.schemes || [])[0]);
+const BOUND = null != __1.config.sets?.[0] ? setIds(__1.config.sets[0]) :
+    slotIds((__1.config.schemes || [])[0]);
 // Each option by its id, and each active one by each path it was set at. A
 // former path several options list names the one the first scheme binds, else
 // the first.
@@ -151,10 +155,14 @@ function credential(value, second, scheme) {
     ids.forEach((id, i) => {
         const val = 0 === i ? value : 1 === i ? second : undefined;
         if (undefined !== val) {
-            place(opts, id, val);
+            place(opts, settingPath(id), val);
         }
     });
     return opts;
+}
+function settingPath(id) {
+    const entry = Schema_1.OPTION[id];
+    return entry?.home ?? entry?.path ?? id;
 }
 function define(node, key, value) {
     Object.defineProperty(node, key, { value, enumerable: true, writable: true, configurable: true });
@@ -272,20 +280,27 @@ function renamedText(text) {
 function walk(node, path) {
     return path.split('.').reduce((at, key) => plain(at) ? at[key] : undefined, node);
 }
-// The scheme a client of these options (at their paths) uses.
-function schemeOf(opts = {}) {
+// The set a client of these options (at their paths) uses, and the scheme of
+// a set of one. A set is chosen by the values its schemes' slots hold too.
+function setOf(opts = {}) {
     const scope = {};
-    for (const id of ['auth.active', 'auth.scheme', 'server.name', 'base']) {
+    const slots = (__1.config.sets || []).flatMap((set) => set.scheme.flatMap((s) => Object.values(s.slot || {})));
+    for (const id of new Set(['auth.active', 'auth.scheme', 'server.name', 'base', ...slots])) {
         const val = walk(opts, pathOf(id));
         if (undefined !== val)
             place(scope, pathOf(id), val);
     }
     const name = walk(__1.SDK.test({}, scope).options(), pathOf('auth.scheme'));
-    return (__1.config.schemes || []).find((s) => name === s.name);
+    return (__1.config.sets || []).find((s) => name === s.name);
+}
+function schemeOf(opts = {}) {
+    const set = setOf(opts);
+    return 1 === set?.scheme?.length ?
+        (__1.config.schemes || []).find((s) => set.scheme[0].name === s.name) : undefined;
 }
 // Whether a client of these options would sign.
 function signs(opts = {}) {
-    return 'hmac' === schemeOf(opts)?.kind;
+    return (setOf(opts)?.scheme || []).some((s) => 'hmac' === s.kind);
 }
 // The kinds of scheme that place a credential, and those that send it as given.
 const PLACING = ['apikey', 'bearer', 'basic'];
@@ -296,22 +311,46 @@ function slotIds(scheme) {
     return Object.entries(scheme?.slot || {})
         .sort((a, b) => SLOTS.indexOf(a[0]) - SLOTS.indexOf(b[0])).map(([, id]) => id);
 }
-// A test of where the credential goes needs a scheme of one of `kinds`: options whose
-// client would use another are pinned to the first such scheme placing it where the
+// A set's options, scheme by scheme; of a scheme that buys its token, the token.
+function setIds(set) {
+    const ids = [];
+    for (const scheme of set?.scheme || []) {
+        const each = ['client', 'refresh'].includes(scheme.kind) ? [scheme.slot?.token] : slotIds(scheme);
+        for (const id of each) {
+            if ('string' === typeof id && !ids.includes(id))
+                ids.push(id);
+        }
+    }
+    return ids;
+}
+// A test of where the credential goes needs a scheme of one of `kinds`, sent alone:
+// options whose client would use another set, or that give the credential at another
+// such scheme's options, are pinned to the first such scheme placing it where the
 // primary does, each credential at the option of its slot; undefined where none.
 function keyed(opts = {}, kinds = PLACING) {
     const schemes = __1.config.schemes || [];
+    const set = setOf(opts);
     const chosen = schemeOf(opts);
-    if (null == chosen || kinds.includes(chosen.kind)) {
+    if (null == set) {
         return opts;
     }
+    const held = (ids) => ids.some((id) => undefined !== walk(opts, Schema_1.OPTION[id].path));
+    const own = null == chosen ? setIds(set) : slotIds(chosen);
+    const given = held(own) ? undefined : (__1.config.sets || [])
+        .flatMap((s) => s.scheme).find((s) => kinds.includes(s.kind) && held(slotIds(s)));
+    if (kinds.includes(chosen?.kind) && null == given) {
+        return opts;
+    }
+    const alone = (__1.config.sets || []).filter((s) => 1 === s.scheme.length)
+        .map((s) => s.scheme[0].name);
     const where = (s) => s?.auth?.in || 'header';
-    const scheme = schemes.find((s) => kinds.includes(s.kind) && where(s) === where(schemes[0]));
+    const scheme = schemes.find((s) => alone.includes(s.name) && kinds.includes(s.kind) &&
+        where(s) === where(schemes[0]));
     if (null == scheme) {
         return undefined;
     }
     const out = copy(opts);
-    const from = slotIds(chosen);
+    const from = null == given ? own : slotIds(given);
     const to = slotIds(scheme);
     const values = from.map((id) => take(out, Schema_1.OPTION[id].path.split('.')));
     place(out, pathOf('auth.scheme'), scheme.name);

@@ -20,6 +20,7 @@ import type {
   IsotopeLoadMatch,
   IsotopeListMatch,
   IsotopeCreateData,
+  IsotopeCreateAction,
   IsotopeUpdateData,
   IsotopeRemoveMatch,
 } from '../ElementdemoTypes'
@@ -303,7 +304,7 @@ class IsotopeEntity extends ElementdemoEntityBase<Isotope, IsotopeMatch> {
 
 
 
-  async create(this: any, reqdata?: IsotopeCreateData, ctrl?: Control): Promise<IsotopeEntity> {
+  async create(this: any, reqdata?: IsotopeCreateData | IsotopeCreateAction, ctrl?: Control): Promise<IsotopeEntity> {
 
     const utility = this._utility
     const {

@@ -398,6 +398,22 @@ describe('pipeline:makeFetchDef', () => {
 })
 
 
+describe('pipeline:makeUrl', () => {
+
+  // With no origin in the base, a path that starts with // names a host.
+  test('a followed link is sent as written, and names no host', () => {
+    for (const [at, path, url] of [
+      ['http://h', '/v1//a', 'http://h/v1//a'],
+      ['http://h', '//other.test/a', 'http://h//other.test/a'],
+      ['', '//other.test/a', '/other.test/a'],
+    ]) {
+      const spec = { base: at, path, params: {}, query: {}, followed: true }
+      strictEqual((stdutil as any).makeUrl(base({ result: {}, spec })), url)
+    }
+  })
+})
+
+
 describe('pipeline:makeError + done', () => {
 
   test('done returns resdata on success', () => {
@@ -525,7 +541,13 @@ describe('pipeline:makeOptions', () => {
 const COOKIE_PAIR = /^[^=;]+=K$/
 
 
-describe('pipeline:prepareAuth', () => {
+// A first set of several schemes places each where the API declares it, and
+// takes no auth.prefix.
+const SEVERAL = 1 < (((config as any).sets || [])[0]?.scheme?.length ?? 1) ?
+  'the first set of this SDK sends several schemes, each placed where the API declares it' : false
+
+
+describe('pipeline:prepareAuth', { skip: SEVERAL }, () => {
 
   // The first scheme decides what goes out: a key or a token as it is, HTTP
   // Basic the user and password joined and base64-encoded (RFC 7617).

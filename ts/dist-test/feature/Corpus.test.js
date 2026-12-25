@@ -103,12 +103,31 @@ function makeClient(kase, sent = [], at = [], got = []) {
     for (const key of Object.keys(kase.options || {})) {
         (0, index_1.place)(given, key, kase.options[key]);
     }
+    extended(given);
     for (const key of Object.keys(given)) {
         (0, index_1.define)(opts, key, given[key]);
     }
+    serverVariables(opts);
     (0, index_1.place)(opts, (0, index_1.pathOf)('feature'), scripted(kase.feature), true);
     (0, index_1.place)(opts, (0, index_1.pathOf)('utility'), { fetcher: scriptedFetcher(kase.res || [{ status: 200, body: {} }], sent, at, got) }, true);
     return new index_1.SDK(opts);
+}
+// A live client is refused without a server variable its base URL names and
+// the API leaves empty, so each one a case leaves out takes test mode's value.
+function serverVariables(opts) {
+    const at = (node, path) => path.split('.').reduce((here, key) => here?.[key], node);
+    const unset = (val) => [undefined, null, ''].includes(val);
+    const own = __1.config.options;
+    if (false !== at(opts, (0, index_1.pathOf)('test.active'))) {
+        return;
+    }
+    const base = at(opts, (0, index_1.pathOf)('base')) ?? at(own, (0, index_1.pathOf)('base'));
+    for (const [, name] of ('string' === typeof base ? base : '').matchAll(/\{([A-Za-z0-9_]+)\}/g)) {
+        const path = (0, index_1.pathOf)('server.variable') + '.' + name;
+        if (unset(at(opts, path)) && unset(at(own, path))) {
+            (0, index_1.place)(opts, path, 'test-' + name);
+        }
+    }
 }
 function candidates(client) {
     const entities = client._rootctx.config.entity || {};
@@ -249,7 +268,128 @@ async function usableAlt() {
 // #HMAC: the name of a declared scheme that signs; where the case carries
 // `format`, one that signs with exactly that compiled format.
 function signingScheme(client, format) {
-    return (client._rootctx.config.schemes || []).find((s) => 'hmac' === s.kind && (null == format || (0, node_util_1.isDeepStrictEqual)(s.hmac, format)));
+    const config = client._rootctx.config;
+    const alone = Array.isArray(config.sets) ?
+        config.sets.filter((s) => 1 === s.scheme.length).map((s) => s.scheme[0].name) : undefined;
+    return (config.schemes || []).find((s) => 'hmac' === s.kind &&
+        (null == alone || alone.includes(s.name)) && (null == format || (0, node_util_1.isDeepStrictEqual)(s.hmac, format)));
+}
+// The other scheme tokens: the first declared scheme of the kind that a set
+// sends alone, read from the sets, where a scheme that buys its token has its
+// own kind.
+const KIND_TOKENS = {
+    '#APIKEY': 'apikey', '#BEARER': 'bearer', '#BASIC': 'basic', '#CLIENT': 'client', '#REFRESH': 'refresh',
+};
+const SCHEME_TOKENS = [...Object.keys(KIND_TOKENS), '#HMAC'];
+function schemeTokens(client, format) {
+    const alone = (client._rootctx.config.sets || [])
+        .filter((s) => 1 === s.scheme?.length).map((s) => s.scheme[0]);
+    const tokens = {};
+    for (const tok of Object.keys(KIND_TOKENS)) {
+        const scheme = alone.find((s) => KIND_TOKENS[tok] === s.kind);
+        if (null != scheme) {
+            tokens[tok] = scheme.name;
+        }
+    }
+    const signing = signingScheme(client, format);
+    if (null != signing) {
+        tokens['#HMAC'] = signing.name;
+    }
+    return tokens;
+}
+// Every scheme a set sends, once.
+function declaredSchemes(client) {
+    const all = (client._rootctx.config.sets || []).flatMap((s) => s.scheme || []);
+    return all.filter((s, i) => i === all.findIndex((o) => o.name === s.name));
+}
+// A case's `credential` gives values by scheme token and slot, each set by the
+// id of the option the slot binds; or names the first token whose scheme binds
+// no option for a slot the case gives.
+function credentialOptions(client, credential, tokens) {
+    const options = {};
+    for (const tok of Object.keys(credential || {})) {
+        const scheme = declaredSchemes(client).find((s) => tokens[tok] === s.name);
+        for (const slot of Object.keys(credential[tok] || {})) {
+            const id = scheme?.slot?.[slot];
+            if ('string' !== typeof id) {
+                return { options, lacking: tok };
+            }
+            (0, index_1.define)(options, id, credential[tok][slot]);
+        }
+    }
+    return { options };
+}
+// A case with `required: true` runs only where a client made without its
+// credential is refused: a set lists one, and no feature the model switches on
+// supplies it later. With `required: false`, only where the sets list none.
+function requiredLacking(client, kase) {
+    if ('boolean' !== typeof kase.required) {
+        return undefined;
+    }
+    const config = client._rootctx.config;
+    const sets = Array.isArray(config.sets) ? config.sets : [];
+    const listed = sets.some((s) => 0 < (s.credential || []).length);
+    const supplied = ['secrets', 'station'].some((f) => true === config.feature?.[f]?.options?.active);
+    if (kase.required) {
+        return listed && !supplied ? undefined : 'a credential the project requires';
+    }
+    return 0 < sets.length && !listed ? undefined : 'a credential the project does not require';
+}
+function headerOf(headers, name) {
+    const key = Object.keys(headers || {}).find((k) => k.toLowerCase() === name.toLowerCase());
+    return null == key ? undefined : headers[key];
+}
+// What a request carries where a scheme places its credential: a header,
+// query parameter or cookie by name, or the header a signature goes in.
+function carried(url, headers, scheme) {
+    const signs = 'hmac' === scheme.kind;
+    const where = signs ? 'header' : scheme.auth?.in ?? 'header';
+    const name = String(signs ? scheme.hmac?.header : scheme.auth?.name ?? 'Authorization');
+    const found = 'query' === where ? url.searchParams.getAll(name) :
+        'cookie' === where ? String(headerOf(headers, 'cookie') ?? '').split(';')
+            .map((piece) => piece.trim()).filter((piece) => piece.startsWith(name + '='))
+            .map((piece) => piece.slice(name.length + 1)) :
+            null == headerOf(headers, name) ? [] : [String(headerOf(headers, name))];
+    const held = found.filter((value) => '' !== value);
+    return 0 === held.length ? undefined : held.join(', ');
+}
+function formed(scheme, value) {
+    const prefix = 'header' === (scheme.auth?.in ?? 'header') && 'string' === typeof scheme.auth?.prefix ?
+        scheme.auth.prefix : '';
+    return '' === prefix ? value : prefix + ' ' + value;
+}
+// A body stated as a map is compared as the map the request's body encodes,
+// by the content type it names.
+function decoded(headers, body) {
+    const text = 'string' === typeof body ? body : '';
+    if (/^application\/x-www-form-urlencoded\b/i.test(String(headerOf(headers, 'content-type') ?? ''))) {
+        const map = {};
+        new URLSearchParams(text).forEach((value, key) => { (0, index_1.define)(map, key, value); });
+        return map;
+    }
+    try {
+        return JSON.parse(text);
+    }
+    catch (_e) {
+        return body;
+    }
+}
+// A token endpoint scripted as the case's own `res` scripts the API. A
+// feature asks it through system.fetch, beneath the transport.
+function exchangeFetch(res, sent, got) {
+    const answer = scriptedFetcher(res || [{ status: 200, body: {} }], sent, [], got);
+    return (url, fetchdef) => answer(undefined, url, fetchdef);
+}
+// An `extend` entry a case names becomes a feature of that name whose stages
+// do nothing, as an instance a caller extends the client with.
+function extended(given) {
+    const keys = (0, index_1.pathOf)('extend').split('.');
+    const holder = keys.slice(0, -1).reduce((node, key) => node?.[key], given);
+    const list = holder?.[keys[keys.length - 1]];
+    if (Array.isArray(list)) {
+        holder[keys[keys.length - 1]] = list.map((f) => null != f && 'string' === typeof f.name ?
+            { version: '0.0.0', ...f, init() { } } : f);
+    }
 }
 // Each option written #SINK or #FAILSINK becomes a function keeping what it
 // is called with in `sunk`; #FAILSINK then throws.
@@ -345,9 +485,9 @@ async function runCalls(client, ref, step, ctrl) {
 }
 // Each request a case expects, in order: its path, its whole query, the
 // headers it names, matched in any case and null where one must be absent,
-// and its body as the text sent. A path is compared without its leading
-// slash, which an SDK with no base omits.
-function checkSent(sent, got, expect, label) {
+// its body, and the credential each scheme it names places. A path is
+// compared without its leading slash, which an SDK with no base omits.
+function checkSent(sent, got, expect, label, schemes = []) {
     (0, node_assert_1.deepStrictEqual)(sent.length, expect.length, `${label}: requests sent: ${sent.join(' | ')}`);
     expect.forEach((want, i) => {
         const url = new URL(sent[i], 'http://corpus.invalid');
@@ -365,7 +505,23 @@ function checkSent(sent, got, expect, label) {
             (0, node_assert_1.deepStrictEqual)(null == key ? null : headers[key], want.headers[name], `${label}: request ${i} header ${name}`);
         }
         if (null != want.body) {
-            (0, node_assert_1.deepStrictEqual)(got[i].body, want.body, `${label}: request ${i} body`);
+            (0, node_assert_1.deepStrictEqual)('string' === typeof want.body ? got[i].body : decoded(got[i].headers, got[i].body), want.body, `${label}: request ${i} body`);
+        }
+        if (Object.prototype.hasOwnProperty.call(want, 'credential')) {
+            // null: no declared scheme's place carries anything.
+            const each = null == want.credential ?
+                schemes.map((s) => [s.name, null]) : Object.entries(want.credential);
+            for (const [name, value] of each) {
+                const scheme = schemes.find((s) => name === s.name);
+                (0, node_assert_1.ok)(null != scheme, `${label}: request ${i}: no declared scheme ${name}`);
+                const has = carried(url, got[i].headers, scheme);
+                if (true === value) {
+                    (0, node_assert_1.ok)(null != has, `${label}: request ${i} carries no credential for ${name}`);
+                }
+                else {
+                    (0, node_assert_1.deepStrictEqual)(has, null == value ? undefined : formed(scheme, String(value)), `${label}: request ${i} credential for ${name}`);
+                }
+            }
         }
     });
 }
@@ -404,12 +560,48 @@ function tokensUsed(kase) {
     const m = JSON.stringify(kase).match(/#OP(\d+)/g) || [];
     return m.reduce((max, t) => Math.max(max, Number(t.slice(3))), 0);
 }
-// The first feature a case composes that this SDK does not generate. Such a
-// case is skipped rather than failed, as a section naming one is.
+// The first feature a case composes that this SDK neither generates nor is
+// extended with by the case. Such a case is skipped rather than failed, as a
+// section naming one is.
 function missingFeature(probe, kase) {
     const named = Array.isArray(kase.feature) ? kase.feature.map((f) => f?.name) :
         Object.keys(kase.feature || {});
-    return named.find((n) => 'string' === typeof n && !probe._rootctx.config.hasFeature(n));
+    const extend = kase.options?.extend;
+    const carried = Array.isArray(extend) ? extend.map((f) => f?.name) : [];
+    return named.find((n) => 'string' === typeof n && !probe._rootctx.config.hasFeature(n) &&
+        !carried.includes(n));
+}
+// The first option a case sets that the model switched off: one retired, or a
+// feature's own, which validation refuses. The case is skipped too. It may name
+// the option by the key the feature's source reads.
+function missingOption(kase) {
+    const given = [];
+    const visit = (node, prefix) => {
+        for (const key of Object.keys(node || {})) {
+            given.push(prefix + key);
+            if ('object' === typeof node[key]) {
+                visit(node[key], prefix + key + '.');
+            }
+        }
+    };
+    visit(kase.options, '');
+    for (const item of Array.isArray(kase.feature) ? kase.feature : []) {
+        visit(item, 'feature.' + item?.name + '.');
+    }
+    if (!Array.isArray(kase.feature)) {
+        visit(kase.feature, 'feature.');
+    }
+    return Object.keys(Schema_1.OPTION).sort().find((id) => {
+        const entry = Schema_1.OPTION[id];
+        return (null != entry.retired || (null != entry.feature && !entry.active)) &&
+            [id, entry.path, 'feature.' + entry.feature + '.' + entry.key].some((at) => given.includes(at));
+    });
+}
+// Every case of a section was skipped, each for the reason printed: this SDK
+// lacks what they need, which is no failure of it.
+function inert(t, section) {
+    t.diagnostic(`${section}: inert (this SDK can drive none of its cases)`);
+    return t.skip(`this SDK can drive no ${section} case`);
 }
 function slotFor(client) {
     const entities = client._rootctx.config.entity || {};
@@ -569,8 +761,14 @@ async function runCase(kase, byKey, feature) {
     const at = [];
     const got = [];
     const sunk = [];
-    const client = makeClient({ res: kase.res, feature: sinks(kase.feature, sunk),
-        options: kase.options }, sent, at, got);
+    const xsent = [];
+    const xgot = [];
+    const options = { ...(kase.options || {}) };
+    if (null != kase.exchange) {
+        (0, index_1.place)(options, (0, index_1.pathOf)('system.fetch'), exchangeFetch(kase.exchange.res, xsent, xgot));
+    }
+    const client = makeClient({ res: kase.res, feature: sinks(kase.feature, sunk), options }, sent, at, got);
+    const schemes = declaredSchemes(client);
     // A case-level ctrl is one control object every step shares.
     for (const step of (kase.op || [])) {
         const ref = null == step.direct ? byKey[step.op] : DIRECT;
@@ -592,7 +790,10 @@ async function runCase(kase, byKey, feature) {
             `want at most ${kase.pace.max}`);
     }
     if (null != kase.sent) {
-        checkSent(sent, got, kase.sent, kase.name);
+        checkSent(sent, got, kase.sent, kase.name, schemes);
+    }
+    if (null != kase.exchange?.sent) {
+        checkSent(xsent, xgot, kase.exchange.sent, `${kase.name}: exchange`, schemes);
     }
     if (null != kase.sink) {
         subset(sunk, kase.sink, `${kase.name}: sink`);
@@ -653,8 +854,8 @@ function optionTokens() {
     });
     (0, node_test_1.test)('the corpus carries a feature section', (t) => {
         if (null == corpus.feature) {
-            return t.skip('this project\'s test.json has no `feature` section - recompile the ' +
-                'corpus (create-sdkgen .sdk/test/feature/) to run these cases');
+            return t.skip('this project\'s test.json has no `feature` section - re-scaffold the ' +
+                'project with the current create-sdkgen to add it');
         }
     });
     // With every operation needing an argument there is nothing to drive:
@@ -688,6 +889,11 @@ function optionTokens() {
                     return t.skip('this SDK has no binary slot the corpus can drive');
                 }
                 for (const raw of cases) {
+                    const off = missingOption(raw);
+                    if (null != off) {
+                        t.diagnostic(`skip "${raw.name}": needs the ${off} option, which this SDK does not have`);
+                        continue;
+                    }
                     const kase = resolve(translated(raw), { '#SLOT1': ref.slot, '#MEDIA': ref.media });
                     ran++;
                     try {
@@ -698,9 +904,11 @@ function optionTokens() {
                         failed.push(msg.startsWith(kase.name) ? msg : kase.name + ': ' + msg);
                     }
                 }
+                if (0 === ran) {
+                    return inert(t, 'feature.binary');
+                }
                 t.diagnostic(`feature.binary: ran ${ran} of ${cases.length} case(s) against slot ` +
                     JSON.stringify(ref.slot));
-                (0, node_assert_1.ok)(0 < ran, 'every feature.binary case was skipped');
                 (0, node_assert_1.deepStrictEqual)(failed, [], `feature.binary: ${failed.length} case(s) failed`);
                 return;
             }
@@ -715,6 +923,11 @@ function optionTokens() {
                 byKey[o.key] = o;
             }
             for (const raw of cases) {
+                const unmet = requiredLacking(probe, raw);
+                if (null != unmet) {
+                    t.diagnostic(`skip "${raw.name}": needs ${unmet}, which this SDK does not have`);
+                    continue;
+                }
                 const need = tokensUsed(raw);
                 if (acting.length < need) {
                     t.diagnostic(`skip "${raw.name}": needs ${need} operations, this SDK offers ${acting.length}`);
@@ -727,20 +940,31 @@ function optionTokens() {
                 }
                 const other = null == pair ? undefined :
                     ops.find((o) => o.entity !== pair.read.entity);
-                const signing = signingScheme(probe, raw.format);
+                const schemes = schemeTokens(probe, raw.format);
                 const needed = [['#ITEM', pair?.item], ['#OTHER', other],
                     ['#ACTION', action?.op], ['#ACTNAME', action?.op], ['#ALT', alt?.op], ['#ACCEPT', alt?.op],
-                    ['#HMAC', signing]];
+                    ...SCHEME_TOKENS.map((tok) => [tok, schemes[tok]])];
                 const lacking = needed
                     .find(([tok, have]) => null == have && new RegExp(tok + '\\b').test(JSON.stringify(raw)));
                 if (null != lacking) {
                     t.diagnostic(`skip "${raw.name}": needs ${lacking[0]}, which this SDK cannot drive`);
                     continue;
                 }
-                const missing = missingFeature(probe, raw);
+                const credential = credentialOptions(probe, raw.credential, schemes);
+                if (null != credential.lacking) {
+                    t.diagnostic(`skip "${raw.name}": needs ${credential.lacking}, which this SDK cannot drive`);
+                    continue;
+                }
+                const given = { ...raw, options: { ...(raw.options || {}), ...credential.options } };
+                const missing = missingFeature(probe, given);
                 if (null != missing) {
                     t.diagnostic(`skip "${raw.name}": needs the ${missing} feature, ` +
                         'which this SDK does not generate');
+                    continue;
+                }
+                const off = missingOption(given);
+                if (null != off) {
+                    t.diagnostic(`skip "${raw.name}": needs the ${off} option, which this SDK does not have`);
                     continue;
                 }
                 const tokens = {};
@@ -765,10 +989,8 @@ function optionTokens() {
                     tokens['#ALT'] = alt.op.key;
                     tokens['#ACCEPT'] = alt.accept;
                 }
-                if (null != signing) {
-                    tokens['#HMAC'] = signing.name;
-                }
-                const kase = resolve(translated(raw), tokens);
+                Object.assign(tokens, schemes);
+                const kase = resolve(translated(given), tokens);
                 ran++;
                 // Every failing case is reported, not only the first.
                 try {
@@ -787,6 +1009,9 @@ function optionTokens() {
                     `does not generate: ${[...new Set(absent)].sort().join(', ')})`);
                 return t.skip(`every ${name} case needs a feature this SDK was generated without`);
             }
+            if (0 === ran) {
+                return inert(t, 'feature.' + name);
+            }
             // Say how many ran. A partial run is legitimate (an SDK with one
             // operation skips the cases needing two) but it should be visible
             // rather than inferred from a green tick - and it is the one line
@@ -794,14 +1019,13 @@ function optionTokens() {
             // language's runner.
             t.diagnostic(`feature.${name}: ran ${ran} of ${cases.length} ` +
                 `case(s) against ${acting.length} operation(s)`);
-            (0, node_assert_1.ok)(0 < ran, `every feature.${name} case was skipped`);
             (0, node_assert_1.deepStrictEqual)(failed, [], `feature.${name}: ${failed.length} case(s) failed`);
         });
     }
     (0, node_test_1.test)('the corpus carries an option section', (t) => {
         if (null == corpus.option) {
-            return t.skip('this project\'s test.json has no `option` section - recompile the ' +
-                'corpus to run its cases');
+            return t.skip('this project\'s test.json has no `option` section - re-scaffold the ' +
+                'project with the current create-sdkgen to add it');
         }
     });
     // A case needing an option this SDK does not have (#WAS, #RETIRED,
@@ -811,12 +1035,18 @@ function optionTokens() {
             const cases = corpus.option?.[name]?.basic?.set || [];
             (0, node_assert_1.ok)(0 < cases.length, `corpus section option.${name} ran ZERO cases`);
             const options = optionTokens();
+            const probe = makeClient({});
             let ran = 0;
             const lacking = [];
             const failed = [];
             for (const raw of cases) {
                 const text = JSON.stringify(raw);
                 const need = tokensUsed(raw);
+                const unmet = requiredLacking(probe, raw);
+                if (null != unmet) {
+                    t.diagnostic(`skip "${raw.name}": needs ${unmet}, which this SDK does not have`);
+                    continue;
+                }
                 const absent = ['#WAS', '#NOW', '#RETIRED', '#REQUIRED']
                     .find((tok) => null == options[tok] && new RegExp(tok + '\\b').test(text));
                 if (null != absent) {
@@ -824,20 +1054,35 @@ function optionTokens() {
                     lacking.push(absent);
                     continue;
                 }
+                const schemes = schemeTokens(probe, raw.format);
+                const unschemed = SCHEME_TOKENS
+                    .find((tok) => null == schemes[tok] && new RegExp(tok + '\\b').test(text));
+                const credential = credentialOptions(probe, raw.credential, schemes);
+                const undriven = unschemed ?? credential.lacking;
+                if (null != undriven) {
+                    t.diagnostic(`skip "${raw.name}": needs ${undriven}, which this SDK cannot drive`);
+                    continue;
+                }
+                const given = { ...raw, options: { ...(raw.options || {}), ...credential.options } };
                 if (ops.length < need) {
                     t.diagnostic(`skip "${raw.name}": needs ${need} operations, this SDK offers ${ops.length}`);
                     continue;
                 }
-                const missing = missingFeature(makeClient({}), raw);
+                const missing = missingFeature(probe, given);
                 if (null != missing) {
                     t.diagnostic(`skip "${raw.name}": needs the ${missing} feature, which this SDK does not generate`);
                     continue;
                 }
-                const tokens = { ...options };
+                const off = missingOption(given);
+                if (null != off) {
+                    t.diagnostic(`skip "${raw.name}": needs the ${off} option, which this SDK does not have`);
+                    continue;
+                }
+                const tokens = { ...options, ...schemes };
                 for (let i = 0; i < need; i++) {
                     tokens['#OP' + (i + 1)] = ops[i].key;
                 }
-                const kase = resolve(translated(raw), tokens);
+                const kase = resolve(translated(given), tokens);
                 ran++;
                 try {
                     await runCase(kase, byKey);
@@ -852,8 +1097,10 @@ function optionTokens() {
                     `have: ${[...new Set(lacking)].sort().join(', ')})`);
                 return t.skip(`every option.${name} case needs an option this SDK does not have`);
             }
+            if (0 === ran) {
+                return inert(t, 'option.' + name);
+            }
             t.diagnostic(`option.${name}: ran ${ran} of ${cases.length} case(s)`);
-            (0, node_assert_1.ok)(0 < ran, `every option.${name} case was skipped`);
             (0, node_assert_1.deepStrictEqual)(failed, [], `option.${name}: ${failed.length} case(s) failed`);
         });
     }

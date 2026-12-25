@@ -55,6 +55,12 @@ export interface ElementCreateData {
     $action?: string;
     [action: string]: any;
 }
+export type ElementCreateAction = {
+    $action: 'ionize';
+    id: string;
+    charge?: any;
+    [key: string]: any;
+};
 export interface ElementUpdateData {
     id: string;
     block?: string;
@@ -137,6 +143,13 @@ export interface IsotopeCreateData {
     $action?: string;
     [action: string]: any;
 }
+export type IsotopeCreateAction = {
+    $action: 'decay';
+    element_id: string;
+    id: string;
+    steps?: any;
+    [key: string]: any;
+};
 export interface IsotopeUpdateData {
     element_id: string;
     id: string;

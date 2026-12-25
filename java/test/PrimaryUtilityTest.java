@@ -572,7 +572,7 @@ public class PrimaryUtilityTest {
       Map<String, Object> opts = RunnerSupport.credential(SECRET);
       opts.put("base", apibase);
       opts.put("auth", fhMap("active", false));
-      opts.put("clean", RunnerSupport.slotIds(RunnerSupport.schemeOf(null)).isEmpty()
+      opts.put("clean", RunnerSupport.setIds(RunnerSupport.setOf(null)).isEmpty()
           ? fhMap("active", cleanactive, "values", List.of(SECRET)) : fhMap("active", cleanactive));
       ElementdemoSDK liveClient = new ElementdemoSDK(RunnerSupport.atPath(opts));
       Utility liveUtility = liveClient.getUtility();

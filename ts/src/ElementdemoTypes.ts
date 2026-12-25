@@ -68,9 +68,20 @@ export interface ElementCreateData {
   // Selects a custom action instead of the plain create:
   //   'ionize'
   // The remaining keys are that action's own payload.
+  // A call may take ElementCreateAction in place of this.
   $action?: string
   [action: string]: any
 }
+
+// What a call that selects an action of create takes: what that action's own
+// route requires, and not what the plain create does.
+export type ElementCreateAction =
+  | {
+    $action: 'ionize'
+    id: string
+    charge?: any
+    [key: string]: any
+  }
 
 export interface ElementUpdateData {
   id: string
@@ -167,9 +178,21 @@ export interface IsotopeCreateData {
   // Selects a custom action instead of the plain create:
   //   'decay'
   // The remaining keys are that action's own payload.
+  // A call may take IsotopeCreateAction in place of this.
   $action?: string
   [action: string]: any
 }
+
+// What a call that selects an action of create takes: what that action's own
+// route requires, and not what the plain create does.
+export type IsotopeCreateAction =
+  | {
+    $action: 'decay'
+    element_id: string
+    id: string
+    steps?: any
+    [key: string]: any
+  }
 
 export interface IsotopeUpdateData {
   element_id: string

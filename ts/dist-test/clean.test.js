@@ -6,6 +6,7 @@ const node_util_1 = require("node:util");
 const __1 = require("..");
 const harness_1 = require("./feature/harness");
 const index_1 = require("./utility/index");
+const Schema_1 = require("../dist/Schema");
 // Generated: the credential's wire placement is fixed when the SDK is built.
 const AUTH = { "suppressed": false, "where": "header", "name": "authorization", "basic": false };
 const CANARY = {
@@ -22,6 +23,16 @@ for (const v of Object.values(CANARY)) {
     FORMS.push(v, Buffer.from(v).toString('base64'), encodeURIComponent(v));
 }
 FORMS.push(Buffer.from(CANARY.credential + ':' + CANARY.secret).toString('base64'));
+// Every other credential record holds a canary of its own, which the client
+// registers by the record's secret flag, wherever the model moves it.
+const FILLED = Object.keys(Schema_1.OPTION).filter((id) => undefined !== (0, index_1.walk)((0, index_1.credential)(CANARY.credential, CANARY.secret), (0, index_1.settingPath)(id)));
+const RECORDS = Object.keys(Schema_1.OPTION)
+    .filter((id) => Schema_1.OPTION[id].active && Schema_1.OPTION[id].secret &&
+    !FILLED.includes(id))
+    .map((id, i) => [id, 'CANARY-RECORD' + i + '-' + id.replace(/[^A-Za-z0-9]/g, '') + '-q7w3e1']);
+for (const [, v] of RECORDS) {
+    FORMS.push(v, Buffer.from(v).toString('base64'), encodeURIComponent(v));
+}
 // The marker a body of bytes carries, short enough that inspect prints all of it.
 const CONTENT = 'CANARY-CONTENT-b7n3v9x1c5';
 const CONTENT_BYTES = [...Buffer.from(CONTENT)];
@@ -169,8 +180,8 @@ function construct(opts) {
             (err?.message ?? String(err)));
     }
 }
-// The options the client's scheme binds, its credential's first.
-const KEYS = (0, index_1.slotIds)((0, index_1.schemeOf)());
+// The options the client's set binds, its credential's first.
+const KEYS = (0, index_1.setIds)((0, index_1.setOf)());
 // The values a sweep's client registers. Where the client takes no
 // credential, nothing else registers the credential canary the scenarios quote.
 const VALUES = [CANARY.value, ...(KEYS.length ? [] : [CANARY.credential])];
@@ -179,7 +190,8 @@ const VALUES = [CANARY.value, ...(KEYS.length ? [] : [CANARY.credential])];
 const SIGNS = (() => {
     const sdk = construct((0, index_1.credential)(CANARY.credential, CANARY.secret));
     const name = (0, index_1.atHome)(sdk.options()).auth?.scheme;
-    return 'hmac' === (sdk._rootctx.config.schemes || []).find((s) => name === s.name)?.kind;
+    const set = (sdk._rootctx.config.sets || []).find((s) => name === s.name);
+    return null != set && set.scheme.every((s) => 'hmac' === s.kind);
 })();
 // Every diagnostic feature this SDK ships, on, each with a capturing sink.
 function diagnostics(sinks) {
@@ -217,6 +229,8 @@ function makeSdk(scenario, sinks, cleanopts, extra, auth) {
             fetcher: async (ctx, url, fetchdef) => scenario.respond(url, fetchdef, ctx),
         },
     };
+    for (const [id, value] of RECORDS)
+        (0, index_1.place)(opts, (0, index_1.settingPath)(id), value);
     // null builds the client with no clean block at all, as most callers do.
     if (null !== cleanopts)
         opts.clean = { values: VALUES, ...(cleanopts || {}) };
@@ -544,8 +558,11 @@ async function transfer(sdk, slot, ctrl, sinks) {
             }
         }
         // A name given at run time replaces the declared one: the match leaves
-        // out whichever name prepareAuth placed.
-        await drive(makeSdk(SCENARIOS[0], sinks, undefined, undefined, { name: 'zzcred' }), target, {}, sinks);
+        // out whichever name prepareAuth placed. A set of several schemes
+        // takes no name.
+        if (((0, index_1.setOf)()?.scheme?.length ?? 0) < 2) {
+            await drive(makeSdk(SCENARIOS[0], sinks, undefined, undefined, { name: 'zzcred' }), target, {}, sinks);
+        }
         // A credential mistyped as an object is rejected by validation, whose
         // message quotes the value it rejected; with and without a clean block.
         for (const cleanblock of KEYS.length ? [{ clean: { values: [CANARY.value] } }, {}] : []) {
@@ -627,6 +644,8 @@ async function transfer(sdk, slot, ctrl, sinks) {
             .map((s) => ({ name: s.name, found: leaks(s.text) }))
             .filter((s) => 0 < s.found.length);
         console.log('clean: swept ' + sinks.length + ' surface(s), ' + leaked.length + ' leak(s)');
+        console.log('clean: ' + RECORDS.length + ' other credential record(s) carried a canary' +
+            (0 === RECORDS.length ? '' : ': ' + RECORDS.map(([id]) => (0, index_1.pathOf)(id)).join(', ')));
         (0, node_assert_1.equal)(leaked.length, 0, 'credential leaked through: ' +
             leaked.map((l) => l.name + ' [' + l.found.join(', ') + ']').join('; '));
         // A DOMException is masked in place, and stays the error it was.
@@ -679,7 +698,7 @@ async function transfer(sdk, slot, ctrl, sinks) {
         (0, node_assert_1.ok)(0 < leaked.length, 'with clean off, nothing showed the canary: the sweep is blind');
         if (!AUTH.suppressed && !SIGNS) {
             const text = JSON.stringify(err.spec);
-            (0, node_assert_1.ok)(text.includes(CANARY.credential) ||
+            (0, node_assert_1.ok)(text.includes(CANARY.credential) || RECORDS.some(([, v]) => text.includes(v)) ||
                 text.includes(Buffer.from(CANARY.credential + ':' + CANARY.secret).toString('base64')), 'the raw spec should carry the credential when clean is off');
         }
     });

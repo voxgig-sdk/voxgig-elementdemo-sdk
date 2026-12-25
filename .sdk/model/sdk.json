@@ -4846,7 +4846,7 @@
         "auth.scheme": {
           "active": true,
           "default": "",
-          "desc": "The security scheme the client authenticates with, by the name the API declares or by a kind only one scheme has: apikey, bearer, basic or hmac. Empty is the scheme of the server the client uses, else the API's own.",
+          "desc": "The security set the client authenticates with: the name the API declares for a scheme it sends alone, the names of a set sent together joined by `+`, or a kind only one scheme has: apikey, bearer, basic, hmac, client or refresh. Empty is the set of the server the client uses, else the first whose every credential is set, else the API's first.",
           "group": "auth",
           "name": "auth.scheme",
           "path": "",
@@ -5771,6 +5771,7 @@
       },
       "quickdoc": {
         "optional": "The calls shown here need no credential, though the API also accepts one, as {credential}.",
+        "required": "Set {credential} first: making a client without its credential fails with the code `auth_required`.",
         "unspecified": "The API takes a credential, but its definition does not record which calls need it, so the example sets {credential}; without it, the client sends none."
       },
       "repo": {
