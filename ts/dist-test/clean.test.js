@@ -25,7 +25,7 @@ for (const v of Object.values(CANARY)) {
 FORMS.push(Buffer.from(CANARY.credential + ':' + CANARY.secret).toString('base64'));
 // Every other credential record holds a canary of its own, which the client
 // registers by the record's secret flag, wherever the model moves it.
-const FILLED = Object.keys(Schema_1.OPTION).filter((id) => undefined !== (0, index_1.walk)((0, index_1.credential)(CANARY.credential, CANARY.secret), id));
+const FILLED = Object.keys(Schema_1.OPTION).filter((id) => undefined !== (0, index_1.walk)((0, index_1.credential)(CANARY.credential, CANARY.secret), (0, index_1.settingPath)(id)));
 const RECORDS = Object.keys(Schema_1.OPTION)
     .filter((id) => Schema_1.OPTION[id].active && Schema_1.OPTION[id].secret &&
     !FILLED.includes(id))
@@ -230,7 +230,7 @@ function makeSdk(scenario, sinks, cleanopts, extra, auth) {
         },
     };
     for (const [id, value] of RECORDS)
-        (0, index_1.place)(opts, id, value);
+        (0, index_1.place)(opts, (0, index_1.settingPath)(id), value);
     // null builds the client with no clean block at all, as most callers do.
     if (null !== cleanopts)
         opts.clean = { values: VALUES, ...(cleanopts || {}) };
@@ -558,8 +558,11 @@ async function transfer(sdk, slot, ctrl, sinks) {
             }
         }
         // A name given at run time replaces the declared one: the match leaves
-        // out whichever name prepareAuth placed.
-        await drive(makeSdk(SCENARIOS[0], sinks, undefined, undefined, { name: 'zzcred' }), target, {}, sinks);
+        // out whichever name prepareAuth placed. A set of several schemes
+        // takes no name.
+        if (((0, index_1.setOf)()?.scheme?.length ?? 0) < 2) {
+            await drive(makeSdk(SCENARIOS[0], sinks, undefined, undefined, { name: 'zzcred' }), target, {}, sinks);
+        }
         // A credential mistyped as an object is rejected by validation, whose
         // message quotes the value it rejected; with and without a clean block.
         for (const cleanblock of KEYS.length ? [{ clean: { values: [CANARY.value] } }, {}] : []) {

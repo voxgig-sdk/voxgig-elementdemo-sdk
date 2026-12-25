@@ -215,7 +215,7 @@ final class PrepareAuth {
     each.addAll(schemes);
     for (int i = 0; i < each.size(); i++) {
       for (Placed at : namesOf(ctx, each.get(i), lone && first.size() <= i)) {
-        if (!own.contains(at.name())) {
+        if (!("header".equals(at.where()) && own.contains(at.name()))) {
           place(ctx, at.where(), at.name(), null);
         }
       }

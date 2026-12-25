@@ -14,6 +14,7 @@ exports.renamedText = renamedText;
 exports.schemeOf = schemeOf;
 exports.setIds = setIds;
 exports.setOf = setOf;
+exports.settingPath = settingPath;
 exports.signed = signed;
 exports.slotIds = slotIds;
 exports.translated = translated;
@@ -154,10 +155,14 @@ function credential(value, second, scheme) {
     ids.forEach((id, i) => {
         const val = 0 === i ? value : 1 === i ? second : undefined;
         if (undefined !== val) {
-            place(opts, id, val);
+            place(opts, settingPath(id), val);
         }
     });
     return opts;
+}
+function settingPath(id) {
+    const entry = Schema_1.OPTION[id];
+    return entry?.home ?? entry?.path ?? id;
 }
 function define(node, key, value) {
     Object.defineProperty(node, key, { value, enumerable: true, writable: true, configurable: true });

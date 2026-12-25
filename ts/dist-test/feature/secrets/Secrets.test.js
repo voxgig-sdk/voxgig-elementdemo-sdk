@@ -1336,18 +1336,33 @@ function holding(entries) {
         (0, index_1.place)(opts, Schema_1.OPTION[id].path, value);
     return opts;
 }
+// The kinds of scheme that send a key as given, and those that buy a token.
+const RAWKINDS = ['apikey', 'bearer'];
+const BUYING = ['client', 'refresh'];
+// The path the stub answers a purchase on: the exchange's declared URL, else the default.
+function tokenPath(exchange) {
+    return null == exchange?.url ? 'auth/token' : new URL(exchange.url).pathname.replace(/^\/+/, '');
+}
 (0, node_test_1.describe)('secrets sets', { skip: NOAUTH || KEYLESS }, () => {
-    const seen = { records: 0, several: 0, basic: 0, signing: 0, first: 0, refresh: 0, credname: 0 };
+    const seen = {
+        records: 0, several: 0, basic: 0, signing: 0, first: 0, refresh: 0, credname: 0,
+        given: 0, scope: 0, again: 0,
+    };
     (0, node_test_1.after)(() => {
         console.log('secrets: sets asked the chain for ' + seen.records + ' record(s) of ' + seen.several +
             ' set(s) of several schemes, ' + seen.basic + ' Basic set(s) and ' + seen.signing +
             ' signing set(s), and spent the caller\'s token first in ' + seen.first + ' client set(s)');
         console.log('secrets: refresh sets asked the chain for the refresh token by its own id in ' +
             seen.refresh + ' set(s), and by the credential\'s name where that held none in ' + seen.credname);
+        console.log('secrets: ' + seen.given + ' value(s) given in code reached their own scheme, ' +
+            seen.scope + ' token request(s) carried their scheme\'s scope, and ' + seen.again +
+            ' set(s) resolved in part were asked again');
     });
     (0, node_test_1.test)('each record of a set of several schemes is asked of the chain by its own id', async (t) => {
+        // Records that meet as environment names are one variable there.
         const set = SETS.find((s) => 1 < s.scheme.length &&
-            s.scheme.every((x) => ['apikey', 'bearer'].includes(x.kind)));
+            s.scheme.every((x) => RAWKINDS.includes(x.kind)) &&
+            new Set((0, index_1.setIds)(s).map(envOf)).size === (0, index_1.setIds)(s).length);
         if (null == set) {
             return t.skip('no set of this SDK sends several schemes that each place a key');
         }
@@ -1538,6 +1553,90 @@ function holding(entries) {
         finally {
             delete process.env[envOf(scheme.slot.refresh)];
             delete process.env[tokenname];
+        }
+    });
+    (0, node_test_1.test)('each value given in code reaches its own scheme where two records meet as environment names', async (t) => {
+        const set = SETS.find((s) => 1 < s.scheme.length &&
+            s.scheme.every((x) => RAWKINDS.includes(x.kind)) &&
+            new Set((0, index_1.setIds)(s).map(envOf)).size < (0, index_1.setIds)(s).length);
+        if (null == set) {
+            return t.skip('no set of this SDK sends two keys whose records meet as environment names');
+        }
+        const ids = (0, index_1.setIds)(set);
+        const sdk = index_1.SDK.test({}, (0, index_1.atPath)({
+            auth: { scheme: set.name },
+            ...holding(ids.map((id, i) => [id, 'GIVEN0' + i])),
+            feature: { secrets: { active: true, providers: [] } },
+        }));
+        const fetchdef = await sdk.prepare({ path: '/' });
+        node_assert_1.default.ok(!(fetchdef instanceof Error), String(fetchdef));
+        for (const scheme of set.scheme) {
+            node_assert_1.default.equal(carried(fetchdef, scheme), formed(scheme, 'GIVEN0' + ids.indexOf((0, index_1.slotIds)(scheme)[0])), scheme.name);
+        }
+        seen.given += ids.length;
+    });
+    (0, node_test_1.test)('each client scheme asks for its token with the scope its own exchange declares', async (t) => {
+        const sets = SETS.filter((s) => 1 === s.scheme.length && 'client' === s.scheme[0].kind &&
+            'string' === typeof s.scheme[0].exchange?.scope && '' !== s.scheme[0].exchange.scope);
+        if (0 === sets.length) {
+            return t.skip('no set of this SDK sends a client scheme whose exchange declares a scope');
+        }
+        for (const set of sets) {
+            const scheme = set.scheme[0];
+            const stub = stubfetch({ path: tokenPath(scheme.exchange) });
+            const sdk = new index_1.SDK((0, index_1.atPath)({
+                base: 'http://grant.test/api',
+                system: { fetch: stub.fetch },
+                auth: { scheme: set.name },
+                ...holding([[scheme.slot.id, 'CLIENT01'], [scheme.slot.secret, 'SECRET01']]),
+                feature: { secrets: { active: true, providers: [], exchange: { active: true } } },
+            }));
+            const res = await sdk.direct({ path: '/thing' });
+            node_assert_1.default.equal(res.ok, true, set.name + ': ' + JSON.stringify(res.err?.message ?? res));
+            const bought = stub.token();
+            node_assert_1.default.equal(bought.length, 1, set.name + ': expected one purchase');
+            node_assert_1.default.equal(new URLSearchParams(String(bought[0].init.body)).get('scope'), scheme.exchange.scope, set.name + ': ' + bought[0].init.body);
+            seen.scope++;
+        }
+    });
+    (0, node_test_1.test)('a set the chain resolves in part is asked again on the next request', async (t) => {
+        const sets = SETS.filter((s) => 2 === s.scheme.length &&
+            s.scheme.some((x) => BUYING.includes(x.kind) && null != x.exchange) &&
+            s.scheme.some((x) => RAWKINDS.includes(x.kind)));
+        if (0 === sets.length) {
+            return t.skip('no set of this SDK sends a key beside a scheme that buys its token');
+        }
+        for (const set of sets) {
+            const buyer = set.scheme.find((x) => BUYING.includes(x.kind));
+            const key = set.scheme.find((x) => RAWKINDS.includes(x.kind));
+            const keyenv = envOf((0, index_1.slotIds)(key)[0]);
+            const given = 'client' === buyer.kind ?
+                [[buyer.slot.id, 'CLIENT01'], [buyer.slot.secret, 'SECRET01']] : [[buyer.slot.refresh, 'REFRESH01']];
+            const stub = stubfetch({ path: tokenPath(buyer.exchange) });
+            delete process.env[keyenv];
+            try {
+                const sdk = new index_1.SDK((0, index_1.atPath)({
+                    base: 'http://grant.test/api',
+                    system: { fetch: stub.fetch },
+                    auth: { scheme: set.name },
+                    ...holding(given),
+                    ...envchain({ exchange: { active: true } }),
+                }));
+                const first = await sdk.direct({ path: '/one' });
+                process.env[keyenv] = 'LATEKEY01';
+                const second = await sdk.direct({ path: '/two' });
+                node_assert_1.default.equal(first.ok, true, set.name + ': ' + JSON.stringify(first.err?.message ?? first));
+                node_assert_1.default.equal(second.ok, true, set.name + ': ' + JSON.stringify(second.err?.message ?? second));
+                const api = stub.api();
+                node_assert_1.default.equal(api.length, 2, set.name + ': expected two requests');
+                node_assert_1.default.equal(carried(api[0], key), undefined, set.name);
+                node_assert_1.default.equal(carried(api[1], key), formed(key, 'LATEKEY01'), set.name + ': the second request');
+                node_assert_1.default.equal(carried(api[1], buyer), formed(buyer, 'ACCESS01'), set.name);
+                seen.again++;
+            }
+            finally {
+                delete process.env[keyenv];
+            }
         }
     });
 });

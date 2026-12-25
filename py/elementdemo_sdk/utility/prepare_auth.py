@@ -18,7 +18,7 @@ def _placement(ctx: ElementdemoContext, scheme: Any, lone: bool) -> dict[str, st
     make_options sets the scheme's own."""
     auth = scheme.get("auth") if isinstance(scheme, dict) else None
     auth = auth if isinstance(auth, dict) else {}
-    where = auth.get("in") if auth.get("in") is not None else "header"
+    where = str(auth.get("in")) if auth.get("in") is not None else "header"
 
     def fold(name: str) -> str:
         return name.lower() if "header" == where else name
@@ -140,7 +140,7 @@ def prepare_auth_util(ctx: ElementdemoContext) -> tuple[ElementdemoSpec | None, 
     schemes = schemes if isinstance(schemes, list) else []
     lone = 1 == len(schemes)
     off = option(ctx, OPTION["auth.active"]) is False
-    own = _own_headers(ctx, schemes)
+    own: list[str] = _own_headers(ctx, schemes)
 
     # Every name the API's first set and this set send under is this step's,
     # and what it does not send there goes: a credential left under one would
@@ -149,10 +149,10 @@ def prepare_auth_util(ctx: ElementdemoContext) -> tuple[ElementdemoSpec | None, 
     first = vs.getprop(sets[0], "scheme") if isinstance(sets, list) and sets else None
     for scheme in (first if isinstance(first, list) else []) + schemes:
         for where, name in _names(ctx, scheme, lone and any(scheme is s for s in schemes)):
-            if name not in own:
+            if not ("header" == where and name in own):
                 _place(ctx, where, name, None)
 
-    carried = _carried_headers(ctx)
+    carried: list[str] = _carried_headers(ctx)
 
     def own_carries(scheme: Any) -> bool:
         """A call's own header under the scheme's name is its credential."""

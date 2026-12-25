@@ -142,12 +142,12 @@ class SecretsFeature extends BaseFeature_1.BaseFeature {
             redirect: 'same-origin' === xopts.redirect ? 'same-origin' : 'refuse',
         } : null;
         const providers = [];
-        const given = {};
+        const given = Object.create(null);
         const give = (name, value) => {
             if ('string' === typeof value && '' !== value) {
                 this._register(value);
                 if ('' !== name) {
-                    given[(0, sekreto_1.envkey)(name)] = value;
+                    given[name] = value;
                 }
             }
         };
@@ -184,7 +184,7 @@ class SecretsFeature extends BaseFeature_1.BaseFeature {
             give(this._refreshname, null != slot.refresh ? value(slot.refresh) : xopts.refresh);
         }
         if (0 < Object.keys(given).length) {
-            providers.push({ kind: 'memory', name: 'options', values: given });
+            providers.push({ lookup: (name) => given[name], describe: () => 'options' });
         }
         for (const p of (fopts.providers || [])) {
             providers.push(p);
@@ -263,7 +263,7 @@ class SecretsFeature extends BaseFeature_1.BaseFeature {
         if (null != this._exchange && GRANT_CLIENT === this._exchange.grant) {
             this._clientid = await this._secret(this._clientnames[0]);
             this._clientsecret = await this._secret(this._clientnames[1]);
-            return this._hold();
+            return (await this._hold()) && hit;
         }
         if (null == this._exchange) {
             this._cred = null == this._tokenid ? undefined : this._held[this._tokenid];
@@ -279,7 +279,7 @@ class SecretsFeature extends BaseFeature_1.BaseFeature {
         // caller set may already be a usable access token, and the API is
         // what gets to say whether it does.
         this._refresh = undefined === found ? undefined : String(found);
-        return this._hold();
+        return (await this._hold()) && hit;
     }
     async _secret(name) {
         const found = await this._sekreto.try(name);
